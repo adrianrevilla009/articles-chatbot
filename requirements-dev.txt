@@ -1,1 +1,4 @@
-pydantic>=2.7
+-r services/api/requirements.txt
+-r services/retrieval/requirements.txt
+-r services/ingestion/requirements.txt
+pytest==9.1.1

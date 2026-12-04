@@ -60,7 +60,7 @@ class Chunk(BaseModel):
 
     chunk_id: str  # "<article id>#<n>"
     article_id: str
-    text: str
+    text: str  # == article.body[char_start:char_end], verbatim
     char_start: int  # offsets into Article.body, used by the quote check
     char_end: int
     # Article metadata is copied onto each chunk so retrieval can filter and
@@ -69,5 +69,12 @@ class Chunk(BaseModel):
     url: str
     source: str
     published_at: datetime
+    license: str
+    language: str = "en"
+    authors: list[str] = Field(default_factory=list)
     section: str | None = None
     tags: list[str] = Field(default_factory=list)
+    updated_at: datetime | None = None
+    supersedes: list[str] = Field(default_factory=list)
+    # Filled by the ingestion worker; not stored in OpenSearch, only in Qdrant.
+    embedding: list[float] | None = None

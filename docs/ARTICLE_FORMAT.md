@@ -34,6 +34,7 @@ Example: [`data/articles/example.jsonl`](../data/articles/example.jsonl) (fictio
 
 Each article is split into chunks. Every chunk gets `chunk_id` (`<article id>#<n>`), `text`,
 `char_start`/`char_end` offsets into `body`, the embedding, and a copy of the article metadata.
+Chunks are paragraphs packed up to 500 characters; a longer paragraph is cut into windows on whitespace with 80 characters of overlap (`shared/chunking.py`).
 The offsets are what let the postprocess service confirm that a quoted span really appears in the cited source.
 
 ## Corpus guidelines

@@ -1,0 +1,136 @@
+"""Retrieval service: BM25 (OpenSearch) + vectors (Qdrant) -> RRF -> rerank.
+
+POST /v1/search {"query": "...", "k": 5, "filters": {"section": "markets"}}
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from retrieval.fusion import RRF_K, rrf
+from retrieval.rerank import Reranker, get_reranker
+from shared.embedding import Embedder, get_embedder
+from shared.stores import OpenSearchStore, QdrantStore
+
+
+class Filters(BaseModel):
+    section: str | None = None
+    source: str | None = None
+    tags: list[str] | None = None
+    language: str | None = None
+    published_after: datetime | None = None
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=5, ge=1, le=50)
+    candidates: int = Field(default=20, ge=1, le=200, description="hits taken from each store before fusion")
+    filters: Filters = Field(default_factory=Filters)
+
+
+class Hit(BaseModel):
+    chunk_id: str
+    article_id: str
+    text: str
+    char_start: int
+    char_end: int
+    title: str
+    url: str
+    source: str
+    published_at: datetime
+    updated_at: datetime | None = None
+    license: str
+    language: str = "en"
+    authors: list[str] = []
+    section: str | None = None
+    tags: list[str] = []
+    supersedes: list[str] = []
+    superseded_by: list[str] = []
+    rrf_score: float
+    rerank_score: float
+    ranks: dict[str, int]
+
+
+class SearchResponse(BaseModel):
+    hits: list[Hit]
+    embedder: str
+    reranker: str
+    timings_ms: dict[str, float]
+
+
+class Deps:
+    def __init__(self, os_store: OpenSearchStore, qd_store: QdrantStore, embedder: Embedder, reranker: Reranker):
+        self.os, self.qd, self.embedder, self.reranker = os_store, qd_store, embedder, reranker
+
+
+def build_app(deps: Deps | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if deps is None:
+            index = os.getenv("INDEX_NAME", "chunks")
+            app.state.deps = Deps(
+                OpenSearchStore(os.getenv("OPENSEARCH_URL", "http://localhost:9200"), index),
+                QdrantStore(os.getenv("QDRANT_URL", "http://localhost:6333"), index),
+                get_embedder(),
+                get_reranker(),
+            )
+        else:
+            app.state.deps = deps
+        yield
+
+    app = FastAPI(title="retrieval", version="0.1.0", lifespan=lifespan)
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, Any]:
+        d: Deps = app.state.deps
+        os_ok, qd_ok = await asyncio.gather(d.os.ping(), d.qd.ping())
+        if not (os_ok and qd_ok):
+            raise HTTPException(503, {"opensearch": os_ok, "qdrant": qd_ok})
+        return {"status": "ok", "opensearch": os_ok, "qdrant": qd_ok}
+
+    @app.post("/v1/search", response_model=SearchResponse)
+    async def search(req: SearchRequest) -> SearchResponse:
+        d: Deps = app.state.deps
+        filters = req.filters.model_dump(mode="json", exclude_none=True)
+        t: dict[str, float] = {}
+        t0 = time.perf_counter()
+        vector = d.embedder.embed([req.query])[0]
+        t["embed"] = _ms(t0)
+
+        t0 = time.perf_counter()
+        try:
+            bm25, dense = await asyncio.gather(
+                d.os.search(req.query, req.candidates, filters),
+                d.qd.search(vector, req.candidates, filters),
+            )
+        except Exception as e:  # store down or index missing
+            raise HTTPException(503, f"search backend error: {e}") from e
+        t["search"] = _ms(t0)
+
+        t0 = time.perf_counter()
+        fused = rrf({"bm25": bm25, "vector": dense}, k=RRF_K)[: req.candidates]
+        t["fuse"] = _ms(t0)
+
+        t0 = time.perf_counter()
+        ranked = d.reranker.rerank(req.query, fused)[: req.k]
+        t["rerank"] = _ms(t0)
+
+        sup = await d.os.superseded_by(sorted({h["article_id"] for h in ranked}))
+        hits = [Hit(**h, superseded_by=sup.get(h["article_id"], [])) for h in ranked]
+        return SearchResponse(hits=hits, embedder=d.embedder.name, reranker=d.reranker.name, timings_ms=t)
+
+    return app
+
+
+def _ms(t0: float) -> float:
+    return round((time.perf_counter() - t0) * 1000, 2)
+
+
+app = build_app()
