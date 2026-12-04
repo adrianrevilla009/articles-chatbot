@@ -21,6 +21,7 @@ Everything runs offline by default with deterministic mock models, so tests and 
 
 ## Documentation
 
+- [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md): the complete reference: architecture, every flow, every module and class, configuration, decisions, status
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the 11 components, request, ingestion and research flows, design decisions
 - [docs/EVALUATION.md](docs/EVALUATION.md): sets, metrics, the CI gate, Ragas, what the evaluation caught
 - [docs/SCALING.md](docs/SCALING.md): observability, load-test numbers, how each component scales, cost levers
