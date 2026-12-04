@@ -1,4 +1,4 @@
-.PHONY: up down reset ingest ask status test test-integration eval eval-baseline eval-ragas validate logs gateway-reload
+.PHONY: up down reset ingest ask status test test-integration eval eval-baseline eval-ragas research observability loadtest validate logs gateway-reload
 
 up:            ## build and start the stack
 	docker compose up -d --build --wait
@@ -36,6 +36,15 @@ eval-baseline: ## record the current scores as the baseline shown next to future
 
 eval-ragas:    ## LLM-judged metrics; JUDGE=ollama:qwen2.5:7b or anthropic:claude-opus-5-5
 	python3 -m evals.ragas_eval --judge $(or $(JUDGE),ollama:qwen2.5:7b)
+
+research:      ## make research T="Northwind and Helio merger"  (async job; polls until done)
+	@python3 scripts/research.py "$(T)"
+
+observability: ## Prometheus on :9090, Grafana on :3000 (dashboard "articles-chatbot")
+	docker compose --profile observability up -d
+
+loadtest:      ## k6 through the gateway, about 80 s
+	docker compose --profile loadtest run --rm k6
 
 logs:
 	docker compose logs -f --tail=50

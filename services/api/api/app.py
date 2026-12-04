@@ -1,8 +1,12 @@
 """Public API. Kong sits in front of it; it calls the retrieval service over HTTP/JSON.
 
-POST /v1/ask        {"question": "...", "k": 5, "filters": {...}}  -> answer with citations
-WS   /v1/ws/ask     send the same JSON; receive stage events, tokens, then a "final" event
-GET  /v1/status     model slots, circuit breakers, cache health
+POST /v1/ask             {"question": "...", "k": 5, "filters": {...}}  -> answer with citations
+WS   /v1/ws/ask          send the same JSON; receive stage events, tokens, then a "final" event
+POST /v1/research        {"topic": "..."} -> 202 + job id; a worker runs the multi-agent workflow
+GET  /v1/research/{id}   job status, progress steps and, when done, the brief
+POST /v1/feedback        {"request_id": "...", "rating": 1|-1, "comment": "..."} -> Kafka
+GET  /v1/status          model slots, circuit breakers, cache and event health
+GET  /metrics            Prometheus
 """
 from __future__ import annotations
 
@@ -16,11 +20,15 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from prometheus_client import make_asgi_app
 from pydantic import BaseModel, Field, ValidationError
 
 from api.cache import AnswerCache
+from api.events import TOPIC_FEEDBACK, TOPIC_RESEARCH, TOPIC_TRACES, KafkaBus, MemoryBus
 from api.llm.registry import make_llm
+from api.observability import ASK_BLOCKED, EVENTS_DROPPED, observe_ask, setup_logging, trace_event
 from api.pipeline import AskInput, AskPipeline, Blocked, RetrievalDown
+from api.research.jobs import JobStore
 from api.router import ModelRouter
 from shared.embedding import get_embedder
 
@@ -41,6 +49,18 @@ class AskRequest(BaseModel):
     filters: Filters = Field(default_factory=Filters)
     use_cache: bool = Field(default=True, description="false skips cache lookup and store (evaluation runs)")
     include_contexts: bool = Field(default=False, description="return the full source texts given to the model")
+
+
+class ResearchRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=500)
+    max_subquestions: int = Field(default=4, ge=1, le=8)
+    filters: Filters = Field(default_factory=Filters)
+
+
+class FeedbackRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=100)
+    rating: int = Field(ge=-1, le=1, description="1 helpful, -1 not helpful, 0 neutral")
+    comment: str | None = Field(default=None, max_length=2000)
 
 
 class Citation(BaseModel):
@@ -92,32 +112,59 @@ def router_from_env() -> ModelRouter:
     )
 
 
-def cache_from_env() -> AnswerCache:
+def redis_from_env():
     url = os.getenv("REDIS_URL")
-    redis = None
-    if url:
-        import redis.asyncio as aioredis
+    if not url:
+        return None
+    import redis.asyncio as aioredis
 
-        redis = aioredis.from_url(url, socket_timeout=0.5, socket_connect_timeout=0.5)
+    return aioredis.from_url(url, socket_timeout=0.5, socket_connect_timeout=0.5)
+
+
+def cache_from_env(redis) -> AnswerCache:
     return AnswerCache(redis, ttl_s=int(os.getenv("CACHE_TTL_S", "3600")),
                        semantic_threshold=float(os.getenv("SEMANTIC_CACHE_THRESHOLD", "0.95")))
 
 
+def bus_from_env():
+    bootstrap = os.getenv("KAFKA_BOOTSTRAP")
+    return KafkaBus(bootstrap) if bootstrap else MemoryBus()
+
+
 def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | None = None,
-              cache: AnswerCache | None = None, embedder=None) -> FastAPI:
+              cache: AnswerCache | None = None, embedder=None, bus=None, jobs: JobStore | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if os.getenv("LOG_FORMAT", "json") == "json" and router is None:
+            setup_logging()
         client = retrieval or httpx.AsyncClient(
             base_url=os.getenv("RETRIEVAL_URL", "http://localhost:8001"), timeout=10.0
         )
+        redis = None if cache is not None and jobs is not None else redis_from_env()
         app.state.router = router or router_from_env()
-        app.state.cache = cache or cache_from_env()
+        app.state.cache = cache or cache_from_env(redis)
+        app.state.bus = bus or bus_from_env()
+        app.state.jobs = jobs or (JobStore(redis) if redis else None)
         app.state.pipeline = AskPipeline(client, app.state.router, app.state.cache, embedder or get_embedder())
         app.state.retrieval = client
         yield
         await client.aclose()
+        await app.state.bus.close()
 
-    app = FastAPI(title="articles-chatbot api", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="articles-chatbot api", version="0.4.0", lifespan=lifespan)
+    app.mount("/metrics", make_asgi_app())
+
+    async def run_ask(inp: AskInput, emit=None, stream_tokens: bool = False) -> dict:
+        try:
+            out = await (app.state.pipeline.run(inp, emit, stream_tokens) if emit
+                         else app.state.pipeline.run(inp))
+        except Blocked:
+            ASK_BLOCKED.inc()
+            raise
+        observe_ask(out, app.state.router.status())
+        await app.state.bus.publish_nowait(TOPIC_TRACES, out["request_id"], trace_event(out))
+        EVENTS_DROPPED.set(app.state.bus.dropped)
+        return out
 
     @app.exception_handler(Blocked)
     async def blocked(_: Request, e: Blocked) -> JSONResponse:
@@ -144,7 +191,9 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
     @app.get("/v1/status")
     async def status() -> dict[str, Any]:
         return {"models": app.state.router.status(),
-                "cache": {"enabled": app.state.cache.r is not None, "errors": app.state.cache.errors}}
+                "cache": {"enabled": app.state.cache.r is not None, "errors": app.state.cache.errors},
+                "events": {"dropped": app.state.bus.dropped},
+                "research": {"enabled": app.state.jobs is not None}}
 
     @app.post("/v1/ask", response_model=AskResponse, response_model_exclude_none=True)
     async def ask(req: AskRequest, request: Request) -> dict:
@@ -152,7 +201,34 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
         rid = request.headers.get("x-request-id") or str(uuid.uuid4())
         inp = AskInput(req.question, req.k, req.filters.model_dump(mode="json", exclude_none=True), rid,
                        req.use_cache, req.include_contexts)
-        return await app.state.pipeline.run(inp)
+        return await run_ask(inp)
+
+    @app.post("/v1/research", status_code=202)
+    async def research(req: ResearchRequest) -> dict:
+        if app.state.jobs is None:
+            raise HTTPException(503, "research jobs need Redis")
+        job = await app.state.jobs.create(req.model_dump(mode="json", exclude_none=True))
+        try:
+            await app.state.bus.publish(TOPIC_RESEARCH, job["job_id"], {"job_id": job["job_id"]})
+        except Exception as e:  # noqa: BLE001
+            await app.state.jobs.update(job["job_id"], status="failed", error="could not enqueue")
+            raise HTTPException(503, "job queue unavailable") from e
+        return {"job_id": job["job_id"], "status": "queued", "status_url": f"/v1/research/{job['job_id']}"}
+
+    @app.get("/v1/research/{job_id}")
+    async def research_status(job_id: str) -> dict:
+        job = await app.state.jobs.get(job_id) if app.state.jobs else None
+        if job is None:
+            raise HTTPException(404, "unknown or expired job")
+        return job
+
+    @app.post("/v1/feedback", status_code=202)
+    async def feedback(req: FeedbackRequest) -> dict:
+        try:
+            await app.state.bus.publish(TOPIC_FEEDBACK, req.request_id, req.model_dump())
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, "feedback queue unavailable") from e
+        return {"status": "accepted"}
 
     @app.websocket("/v1/ws/ask")
     async def ws_ask(ws: WebSocket) -> None:
@@ -172,7 +248,7 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
                 inp = AskInput(req.question, req.k, req.filters.model_dump(mode="json", exclude_none=True), rid,
                        req.use_cache, req.include_contexts)
                 try:
-                    out = await app.state.pipeline.run(inp, emit, stream_tokens=True)
+                    out = await run_ask(inp, emit, stream_tokens=True)
                     final = AskResponse.model_validate(out).model_dump(mode="json", exclude_none=True)
                     await ws.send_json({"type": "final", **final})
                 except Blocked as e:

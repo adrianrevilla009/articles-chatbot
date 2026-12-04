@@ -35,11 +35,14 @@ class AnthropicLLM:
         return self._client is not None
 
     def _params(self, question: str, sources: list[Source]) -> dict[str, Any]:
+        return self._chat(SYSTEM_PROMPT, build_prompt(question, sources))
+
+    def _chat(self, system: str, user: str) -> dict[str, Any]:
         return {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "system": SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": build_prompt(question, sources)}],
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
             # Q&A over a handful of sources does not need deep thinking; tune per route if eval says so.
             "output_config": {"effort": self.effort},
             "betas": [FALLBACK_BETA],
@@ -47,12 +50,18 @@ class AnthropicLLM:
         }
 
     async def generate(self, question: str, sources: list[Source]) -> Generation:
+        return await self._create(self._params(question, sources))
+
+    async def complete(self, system: str, user: str) -> Generation:
+        return await self._create(self._chat(system, user))
+
+    async def _create(self, params: dict[str, Any]) -> Generation:
         if not self.available():
             raise ProviderUnavailable(f"{self.name}: no API key configured")
         import anthropic
 
         try:
-            msg = await self._client.beta.messages.create(**self._params(question, sources))
+            msg = await self._client.beta.messages.create(**params)
         except anthropic.APIStatusError as e:
             raise ProviderUnavailable(f"{self.name}: HTTP {e.status_code}") from e
         except anthropic.APIConnectionError as e:

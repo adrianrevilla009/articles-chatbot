@@ -2,14 +2,14 @@
 
 A small, production-shaped reference implementation of a news and business Q&A assistant that answers with verifiable citations. It exists to make the production side of LLM systems concrete: hybrid retrieval, model routing and fallback, resilience, caching, async processing, and above all **evaluation** (how do you know an answer is right, and that a change did not break it).
 
-> Status: phases 1 (skeleton), 2 (LLM layer) and 3 (evaluation) are done. By default everything runs offline with mock models; point it at Ollama and an Anthropic key for real answers.
+> Status: phases 1 (skeleton), 2 (LLM layer), 3 (evaluation) and 4 (research jobs, observability, load test) are done. By default everything runs offline with mock models; point it at Ollama and an Anthropic key for real answers.
 
 ## Quick start
 
 Needs Docker with Compose v2 (the stack is capped at about 3 GB of RAM) and Python 3.11+ for the tests.
 
 ```bash
-make up        # build and start the 8 long-running containers, waits until healthy
+make up        # build and start the 9 long-running containers, waits until healthy
 make ingest    # validate data/articles/*.jsonl and publish it to Kafka; the worker indexes it
 make ask Q="What was Acme third-quarter revenue?"
 make status    # which models are configured, circuit breaker states, cache health
@@ -72,7 +72,8 @@ You get `stage` events (preprocess, cache, retrieve, generate, postprocess), `to
 | 9200 | OpenSearch | localhost |
 | 6333 | Qdrant (dashboard at `/dashboard`) | localhost |
 | 19092 | Redpanda Kafka API | localhost |
-| 6379 | Redis (answer cache) | localhost |
+| 6379 | Redis (answer cache, research jobs) | localhost |
+| 9090 / 3000 | Prometheus / Grafana (`observability` profile) | localhost |
 
 `make reset` removes all indexes, vectors and topics.
 
@@ -86,6 +87,8 @@ client -> [1] Kong (key, rate limit) -> [2] API (FastAPI, REST + WebSocket)
             -> [8] LLM gateway: small (Ollama) / big (Anthropic) / mock, fallback chain, circuit breakers
             -> [9] postprocess: citation + quote check, faithfulness gate, escalation, degraded mode
          [10] Redpanda (Kafka API) -> [11] ingestion worker -> OpenSearch + Qdrant (+ cache invalidation)
+                                   -> research worker (planner, researchers, critic, writer)
+                                   <- traces, feedback
 ```
 
 **How the 11 components were read.** The architecture diagram in the project doc did not come through, so the list was inferred from its text: the gateway, the API, preprocess, cache, the retrieval service, OpenSearch, Qdrant, the LLM gateway, postprocess, the Kafka-compatible broker, and the ingestion worker. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the table of what each does and what phase 1 builds, both flows, and the design decisions.
@@ -94,7 +97,8 @@ client -> [1] Kong (key, rate limit) -> [2] API (FastAPI, REST + WebSocket)
 
 ```
 gateway/kong.yml             Kong declarative config: routes, key-auth, rate limits
-services/api/                public API: /v1/ask, /v1/ws/ask; preprocess, cache, router, providers, postprocess
+services/api/                public API: /v1/ask, /v1/ws/ask, /v1/research, /v1/feedback; pipeline stages, providers,
+                             research workflow and worker (same image)
 services/retrieval/          POST /v1/search: BM25 + vectors, RRF, rerank
 services/ingestion/          producer (JSONL -> Kafka) and worker (Kafka -> stores)
 shared/                      article schema, corpus loader, chunking, embedder, store clients
@@ -102,6 +106,8 @@ data/articles/               corpus (synthetic for now)
 tests/unit/                  no services needed
 tests/integration/           against the running stack, through Kong
 evals/                       golden and red-team sets, metrics, CI gate, Ragas script
+observability/               Prometheus config, Grafana datasource and dashboard
+loadtest/                    k6 script
 ```
 
 ## Corpus
@@ -126,6 +132,16 @@ make test               # unit tests: chunking, RRF, rerank, providers, router, 
 make test-integration   # after `make up && make ingest`: auth, quotes, supersession, filters, cache, WebSocket, 429
 python scripts/validate_articles.py data/articles
 ```
+
+## Research jobs, observability, load test
+
+```bash
+make research T="Northwind and Helio merger"   # async multi-agent research job, prints progress and the brief
+make observability                             # Prometheus :9090, Grafana :3000 (dashboard "articles-chatbot")
+make loadtest                                  # k6 through the gateway, about 80 s
+```
+
+`POST /v1/research {"topic": "..."}` returns a job id at once; `GET /v1/research/{id}` shows progress (planned, researched, reviewed, written) and the final brief with renumbered sources and the critic's notes. `POST /v1/feedback {"request_id": "...", "rating": 1}` sends a rating to Kafka. See [docs/SCALING.md](docs/SCALING.md) for metrics, trace events, the load-test numbers and how each component scales.
 
 ## Evaluation
 
@@ -159,7 +175,7 @@ The Anthropic adapter uses the official SDK with server-side refusal fallbacks o
 
 The build workspace for this repo has an allowlisted network, so these were not (or cannot be) fetched there:
 
-- **Docker images and Python packages** are pulled by `make up` from Docker Hub and PyPI: `kong:3.9`, `opensearchproject/opensearch:2.19.1`, `qdrant/qdrant:v1.13.4`, `redpandadata/redpanda:v24.2.7`, `redis:7-alpine`, `python:3.11-slim`.
+- **Docker images and Python packages** are pulled by `make up` from Docker Hub and PyPI: `kong:3.9`, `opensearchproject/opensearch:2.19.1`, `qdrant/qdrant:v1.13.4`, `redpandadata/redpanda:v24.2.7`, `redis:7-alpine`, `python:3.11-slim`, and for the optional profiles `prom/prometheus:v3.2.1`, `grafana/grafana:11.5.2`, `grafana/k6:0.57.0`.
 - **Ollama models** you already have: `qwen2.5:7b`, `llama3.2`, `nomic-embed-text`. The Ollama adapters were tested against a fake Ollama API only, not a real one.
 - **An Anthropic API key** for the big model, in `.env`. Without it the router skips the big model.
 - **Optional Hugging Face models**, only for `sentence-transformers:` / `cross-encoder:` settings. Not tested in the build workspace.
@@ -173,7 +189,7 @@ The build workspace for this repo has an allowlisted network, so these were not 
 | 1 | Compose stack, Kong gateway, `/v1/ask`, Kafka ingestion, hybrid retrieval | done |
 | 2 | Small/big model, routing, fallback, circuit breaker, cache, pre/post processing, WebSocket | done |
 | 3 | Evaluation: golden set, Ragas, citation check, CI gate, red-team set | done |
-| 4 | Async research jobs, multi-agent, observability, load test, scaling notes | |
+| 4 | Async research jobs, multi-agent, observability, load test, scaling notes | done |
 | 5 | Docs polish, interview Q&A, real article corpus | |
 
 ## Design decisions

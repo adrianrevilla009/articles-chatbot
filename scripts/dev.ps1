@@ -35,8 +35,11 @@ switch ($Command) {
     "eval"             { python -m evals.run_eval }
     "eval-baseline"    { python -m evals.run_eval --update-baseline }
     "eval-ragas"       { $judge = if ($Rest) { $Rest[0] } else { "ollama:qwen2.5:7b" }; python -m evals.ragas_eval --judge $judge }
+    "research"         { python scripts/research.py ($Rest -join " ") }
+    "observability"    { docker compose --profile observability up -d }
+    "loadtest"         { docker compose --profile loadtest run --rm k6 }
     "test-integration" { $env:INTEGRATION = "1"; python -m pytest tests/integration -q; Remove-Item Env:INTEGRATION }
     default {
-        "Commands: up, down, reset, ingest, ask <question>, status, logs, validate, test, test-integration, eval, eval-baseline, eval-ragas [judge]"
+        "Commands: up, down, reset, ingest, ask <question>, status, logs, validate, test, test-integration, eval, eval-baseline, eval-ragas [judge], research <topic>, observability, loadtest"
     }
 }

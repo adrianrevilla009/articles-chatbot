@@ -27,6 +27,21 @@ services:
         plugins:
           - name: key-auth
             config: {key_names: [apikey], key_in_query: true, hide_credentials: true}
+      - name: research
+        # POST /v1/research and GET /v1/research/{id}
+        paths: ["/v1/research"]
+        methods: ["GET", "POST"]
+        strip_path: false
+        plugins:
+          - name: key-auth
+            config: {key_names: [apikey], hide_credentials: true}
+      - name: feedback
+        paths: ["/v1/feedback"]
+        methods: ["POST"]
+        strip_path: false
+        plugins:
+          - name: key-auth
+            config: {key_names: [apikey], hide_credentials: true}
       - name: status
         paths: ["/v1/status"]
         methods: ["GET"]

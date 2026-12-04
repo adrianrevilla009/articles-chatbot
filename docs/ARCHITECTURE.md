@@ -19,7 +19,7 @@ degrades to the retrieved sources without a generated summary."* Correct it if t
 | 7 | **Qdrant** | Vector search over chunk embeddings, same filters | compose |
 | 8 | **LLM gateway** | One interface over the small (Ollama), big (Anthropic) and mock models; fallback chain, circuit breakers, timeouts | `services/api/api/router.py`, `breaker.py`, `llm/` |
 | 9 | **Postprocess** | Citation and verbatim-quote check, faithfulness gate, escalation, degraded mode | `services/api/api/postprocess.py` |
-| 10 | **Broker** (Redpanda, Kafka API) | `articles.raw`, `articles.dlq`; later async jobs, feedback, traces | compose |
+| 10 | **Broker** (Redpanda, Kafka API) | `articles.raw`, `articles.dlq`, `research.jobs`, `feedback`, `traces` | compose |
 | 11 | **Ingestion worker** | Consumes articles, validates, chunks, embeds, indexes both stores, bumps the corpus version | `services/ingestion/` |
 
 Components 2, 3, 4, 8 and 9 run in one process (the API service) as separate modules with narrow
@@ -106,6 +106,24 @@ data/articles/*.jsonl
 - **Kong `local` rate-limit policy.** Exact on one node, approximate when Kong is scaled out
   (switch to the `redis` policy then). The demo consumer is limited to 5 req/s and 60 req/min so
   the 429 is easy to show.
+
+## Research flow (phase 4)
+
+```
+POST /v1/research ──► Redis job (queued) ──► Kafka research.jobs ──► 202 {job_id}
+                                                   │
+                                          research worker
+                                                   │
+   planner ── LLM JSON plan, or the topic + one question per matching article
+      │
+   researchers ── each sub-question through POST /v1/ask (same checks as chat), 2 at a time
+      │
+   critic ── reject non-generated findings, flag superseded sources and duplicates
+      │
+   writer ── brief over the accepted sources (checked by the same gate), or a deterministic list
+      │
+   Redis job (done, result) ◄── GET /v1/research/{id}
+```
 
 ## Decisions made in phase 2
 

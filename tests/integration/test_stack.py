@@ -112,6 +112,32 @@ def test_websocket_through_gateway_streams_tokens():
     assert any(e["type"] == "token" for e in events)
 
 
+def test_research_job_runs_to_done(client):
+    r = client.post("/v1/research", json={"topic": "Northwind and Helio merger", "max_subquestions": 3},
+                    headers=CI_KEY)
+    assert r.status_code == 202
+    url = r.json()["status_url"]
+    deadline = time.time() + 120
+    while (job := client.get(url, headers=CI_KEY).json())["status"] not in ("done", "failed"):
+        assert time.time() < deadline, job
+        time.sleep(1)
+    assert job["status"] == "done", job.get("error")
+    result = job["result"]
+    assert result["summary"] and result["sources"]
+    assert "northwind-helio-merger-called-off" in {s["article_id"] for s in result["sources"]}
+
+
+def test_feedback_is_accepted(client):
+    r = client.post("/v1/feedback", json={"request_id": "it-1", "rating": 1, "comment": "good"}, headers=CI_KEY)
+    assert r.status_code == 202
+
+
+def test_metrics_are_exposed_on_the_api():
+    # /metrics is not routed through Kong on purpose; Prometheus scrapes it on the internal network.
+    r = httpx.get("http://localhost:8080/metrics/")
+    assert r.status_code == 200 and "ask_requests_total" in r.text
+
+
 def test_rate_limit_returns_429(client):
     # demo consumer: 5 requests per second
     codes = [client.post("/v1/ask", json={"question": "Vexa recall"}, headers=DEMO_KEY).status_code for _ in range(12)]

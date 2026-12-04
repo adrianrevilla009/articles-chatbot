@@ -56,6 +56,10 @@ class LLM(Protocol):
 
     def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]: ...
 
+    async def complete(self, system: str, user: str) -> Generation:
+        """Free-form completion for agents (planner). Not citation-checked by itself."""
+        ...
+
 
 SYSTEM_PROMPT = (
     "You answer questions about news and business articles. Use only the numbered sources you are given; "

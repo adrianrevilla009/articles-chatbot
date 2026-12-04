@@ -55,6 +55,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-90}
       SEMANTIC_CACHE_THRESHOLD: ${SEMANTIC_CACHE_THRESHOLD:-0.95}
+      KAFKA_BOOTSTRAP: redpanda:9092   # traces, feedback, research jobs
     extra_hosts: ["host.docker.internal:host-gateway"]
     mem_limit: 256m
     ports:
@@ -62,6 +63,7 @@ services:
     depends_on:
       retrieval: {condition: service_healthy}
       redis: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 5s
@@ -86,6 +88,27 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
       interval: 5s
       retries: 30
+
+  # Same image as the API, different command: consumes research.jobs and runs the agents.
+  research-worker:
+    build: {context: ., dockerfile: services/api/Dockerfile}
+    command: ["python", "-m", "api.research.worker"]
+    environment:
+      <<: *app-env
+      API_URL: http://api:8000
+      RETRIEVAL_URL: http://retrieval:8001
+      KAFKA_BOOTSTRAP: redpanda:9092
+      SMALL_LLM: ${SMALL_LLM:-mock:small}
+      SMALL_LLM_FALLBACK: ${SMALL_LLM_FALLBACK:-none}
+      BIG_LLM: ${BIG_LLM:-mock:big}
+      BIG_LLM_API_KEY_ENV: ${BIG_LLM_API_KEY_ENV:-ANTHROPIC_API_KEY}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-90}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 256m
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
 
   ingestion-worker:
     build:
@@ -144,6 +167,8 @@ services:
       - >
         rpk topic create articles.raw -p 3 -X brokers=redpanda:9092 || true;
         rpk topic create articles.dlq -p 1 -X brokers=redpanda:9092 || true;
+        rpk topic create research.jobs -p 3 -X brokers=redpanda:9092 || true;
+        rpk topic create feedback traces -p 1 -c retention.ms=604800000 -X brokers=redpanda:9092 || true;
         rpk topic list -X brokers=redpanda:9092
     depends_on:
       redpanda: {condition: service_healthy}
@@ -189,6 +214,41 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 20
+
+  # ---- optional: `docker compose --profile observability up -d` (about 300 MB more) ----------
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v3.2.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    mem_limit: 192m
+
+  grafana:
+    profiles: ["observability"]
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: admin   # local only
+    volumes:
+      - ./observability/grafana:/etc/grafana/provisioning:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 192m
+    depends_on: [prometheus]
+
+  # ---- optional: `make loadtest` -----------------------------------------------------------
+  k6:
+    profiles: ["loadtest"]
+    image: grafana/k6:0.57.0
+    volumes:
+      - ./loadtest:/scripts:ro
+    environment:
+      GATEWAY_URL: http://kong:8000
+    command: ["run", "--summary-export=/tmp/summary.json", "/scripts/ask.js"]
 
 volumes:
   opensearch-data:
