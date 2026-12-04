@@ -17,6 +17,7 @@ class InvalidArticle(Exception):
 
 @dataclass
 class Prepared:
+    """An article that passed validation, with its chunks already embedded and ready to index."""
     article: Article
     chunks: list[Chunk]
 

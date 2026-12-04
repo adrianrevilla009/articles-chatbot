@@ -42,11 +42,13 @@ _CITE = re.compile(r"\[(\d+)\]")
 
 
 async def _noop(stage: str, data: dict) -> None:
-    return None
+    """Default progress callback when nobody listens."""
+    return
 
 
 @dataclass
 class Finding:
+    """One sub-question and the /v1/ask response to it, plus the critic's verdict and notes."""
     question: str
     response: dict
     accepted: bool = False
@@ -54,14 +56,19 @@ class Finding:
 
     @property
     def cited_articles(self) -> list[str]:
+        """Ids of the articles the answer cited."""
         return [c["article_id"] for c in self.response.get("citations", [])]
 
 
 class Planner:
+    """Splits a research topic into sub-questions."""
     def __init__(self, router: ModelRouter, search: SearchFn):
         self.router, self.search = router, search
 
     async def plan(self, topic: str, n: int, filters: dict) -> tuple[list[str], str]:
+        """Return the sub-questions and who made them (a model name or "heuristic"). Tries a model
+        first and falls back to a plan built from search results.
+        """
         try:
             res = await self.router.complete(PLANNER_SYSTEM.format(n=n), topic, route="big")
             questions = _parse_list(res.generation.text)[:n]
@@ -80,6 +87,9 @@ class Planner:
 
 
 def _parse_list(text: str) -> list[str]:
+    """Extract a JSON list of strings from model output, tolerating text around it. Returns [] if
+    there is none.
+    """
     m = re.search(r"\[.*\]", text or "", re.S)
     if not m:
         return []
@@ -91,7 +101,11 @@ def _parse_list(text: str) -> list[str]:
 
 
 class Critic:
+    """Reviews findings with fixed rules (no model call)."""
     def review(self, findings: list[Finding]) -> list[str]:
+        """Accept findings that produced a checked answer; reject the rest. Notes outdated sources
+        and duplicate findings. Returns all notes.
+        """
         notes: list[str] = []
         all_cited = {a for f in findings if f.response.get("mode") == "generated" for a in f.cited_articles}
         seen: list[frozenset] = []
@@ -116,10 +130,14 @@ class Critic:
 
 
 class Writer:
+    """Writes the final brief from the accepted findings."""
     def __init__(self, router: ModelRouter):
         self.router = router
 
     async def write(self, topic: str, findings: list[Finding]) -> dict:
+        """Write a cited brief with a model, keeping it only if it passes the same faithfulness gate
+        as chat answers; otherwise list the findings with their citations renumbered.
+        """
         sources, index = _global_sources(findings)
         if not sources:
             return {"summary": "No finding passed review, so there is no brief.", "writer": "none", "sources": []}
@@ -134,6 +152,7 @@ class Writer:
         for f in findings:
             if not f.accepted:
                 continue
+            # Each finding numbered its own sources from [1]; map them to the brief's global numbers.
             local = {c["n"]: index[c["chunk_id"]] for c in f.response.get("citations", [])}
             text = _CITE.sub(lambda m: f"[{local.get(int(m.group(1)), m.group(1))}]", f.response["answer"])
             lines.append(f"- {f.question} {text}")
@@ -141,6 +160,9 @@ class Writer:
 
 
 def _global_sources(findings: list[Finding]) -> tuple[list[Source], dict[str, int]]:
+    """Merge the sources cited by all accepted findings into one numbered list, without duplicates.
+    Returns the list and a chunk id to number map.
+    """
     sources: list[Source] = []
     index: dict[str, int] = {}
     for f in findings:
@@ -159,11 +181,15 @@ def _global_sources(findings: list[Finding]) -> tuple[list[Source], dict[str, in
 
 
 def _source_out(s: Source) -> dict:
+    """A source as shown in the job result."""
     return {"n": s.n, "article_id": s.article_id, "chunk_id": s.chunk_id, "title": s.title, "source": s.source,
             "published_at": s.published_at, "superseded_by": s.superseded_by}
 
 
 class ResearchWorkflow:
+    """Runs the agents in a fixed order: planner, researchers (in parallel, capped by
+    ``concurrency``), critic, writer.
+    """
     def __init__(self, router: ModelRouter, ask: AskFn, search: SearchFn, concurrency: int = 2):
         self.planner, self.critic, self.writer = Planner(router, search), Critic(), Writer(router)
         self.ask = ask
@@ -171,6 +197,9 @@ class ResearchWorkflow:
 
     async def run(self, topic: str, max_subquestions: int = 4, filters: dict | None = None,
                   progress: Progress = _noop) -> dict[str, Any]:
+        """Research a topic end to end and return the brief, the findings and the critic's notes.
+        ``progress`` is called after each stage.
+        """
         filters = filters or {}
         questions, planner = await self.planner.plan(topic, max_subquestions, filters)
         await progress("planned", {"subquestions": questions, "planner": planner})
@@ -181,6 +210,8 @@ class ResearchWorkflow:
             await progress("researched", {"question": q, "mode": f.response.get("mode")})
             return f
 
+        # All sub-questions start together; the semaphore lets only `concurrency` run at once,
+        # so a long plan cannot flood the API or the model.
         findings = await asyncio.gather(*(research(q) for q in questions))
         notes = self.critic.review(findings)
         await progress("reviewed", {"accepted": sum(f.accepted for f in findings), "notes": len(notes)})

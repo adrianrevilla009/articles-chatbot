@@ -17,6 +17,9 @@ _SENTENCE = re.compile(r"(?:[^.!?\n]|[.!?](?=[^\s.!?]))+[.!?]*")
 
 
 class MockLLM:
+    """Fake model that answers by quoting the best-matching sentence of each source. Deterministic,
+    so tests and the evaluation gate give the same result on every run.
+    """
     def __init__(self, variant: str = "small", max_sources: int = 2, fail: bool = False, delay_s: float = 0.0):
         self.name = f"mock-extractive-v1:{variant}"
         self.max_sources = max_sources
@@ -27,6 +30,10 @@ class MockLLM:
         return True
 
     async def generate(self, question: str, sources: list[Source]) -> Generation:
+        """Pick up to ``max_sources`` sources, quote the sentence of each that shares most words
+        with the question, and cite it. Skips a source whose correcting article is also present,
+        and sources that share no words with the question.
+        """
         if self.fail:
             raise ProviderUnavailable(f"{self.name} configured to fail")
         if self.delay_s:
@@ -41,6 +48,7 @@ class MockLLM:
         for s in usable[: self.max_sources]:
             best = max(
                 (m for m in _SENTENCE.finditer(s.text) if m.group().strip()),
+                # most question words in common; on a tie, the earlier sentence
                 key=lambda m: (len(q & set(tokenize(m.group()))), -m.start()),
                 default=None,
             )

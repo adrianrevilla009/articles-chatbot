@@ -1,3 +1,9 @@
+"""Shared types for every LLM provider: what goes in (Source), what comes out (Generation,
+Quote), the errors the router understands, the LLM interface, and the prompt.
+
+The router, pipeline and postprocess only talk to these types, so adding a provider means
+writing one class that implements ``LLM``; nothing else changes.
+"""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -7,6 +13,7 @@ from typing import Protocol
 
 @dataclass
 class Source:
+    """One retrieved chunk as the model sees it. ``n`` is the number the model cites as [n]."""
     n: int  # citation number shown to the model and the user, 1-based
     article_id: str
     chunk_id: str
@@ -20,6 +27,7 @@ class Source:
 
 @dataclass
 class Quote:
+    """A verbatim span of a source, located by offsets in the full article body."""
     n: int
     chunk_id: str
     text: str
@@ -29,6 +37,7 @@ class Quote:
 
 @dataclass
 class Generation:
+    """What a provider returns: the answer text, which model wrote it, and token usage."""
     text: str
     model: str
     quotes: list[Quote] = field(default_factory=list)  # filled by the mock; postprocess derives them for real models
@@ -48,6 +57,9 @@ class ProviderRefused(LLMError):
 
 
 class LLM(Protocol):
+    """Interface every provider implements (mock, Ollama, Anthropic). A typing.Protocol: classes
+    match it by having these methods, without inheriting from it.
+    """
     name: str
 
     def available(self) -> bool: ...
@@ -73,6 +85,10 @@ SYSTEM_PROMPT = (
 
 
 def build_prompt(question: str, sources: list[Source]) -> str:
+    """Render the question and its numbered sources as the user message. Each source is wrapped in a
+    <source> tag with its number, title, publisher and date, plus superseded_by when a newer
+    article corrects it, so the model can cite [n] and prefer newer sources.
+    """
     blocks = "\n\n".join(
         f"<source n=\"{s.n}\" title=\"{s.title}\" publisher=\"{s.source}\" date=\"{s.published_at[:10]}\""
         + (f" superseded_by=\"{', '.join(s.superseded_by)}\"" if s.superseded_by else "")

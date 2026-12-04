@@ -26,6 +26,7 @@ SEARCH_STAGE_SECONDS = Histogram("search_stage_seconds", "Time per retrieval sta
 
 
 class Filters(BaseModel):
+    """Optional metadata filters, applied inside both stores before ranking."""
     section: str | None = None
     source: str | None = None
     tags: list[str] | None = None
@@ -34,6 +35,7 @@ class Filters(BaseModel):
 
 
 class SearchRequest(BaseModel):
+    """Body of POST /v1/search."""
     query: str = Field(min_length=1, max_length=2000)
     k: int = Field(default=5, ge=1, le=50)
     candidates: int = Field(default=20, ge=1, le=200, description="hits taken from each store before fusion")
@@ -41,6 +43,9 @@ class SearchRequest(BaseModel):
 
 
 class Hit(BaseModel):
+    """One ranked chunk with its metadata, its scores, and its rank in each store (useful to see why
+    it was chosen).
+    """
     chunk_id: str
     article_id: str
     text: str
@@ -64,6 +69,7 @@ class Hit(BaseModel):
 
 
 class SearchResponse(BaseModel):
+    """Ranked hits plus which embedder and reranker produced them and how long each stage took."""
     hits: list[Hit]
     embedder: str
     reranker: str
@@ -71,11 +77,15 @@ class SearchResponse(BaseModel):
 
 
 class Deps:
+    """Everything the search endpoint needs. Passed in by tests, built from env vars otherwise."""
     def __init__(self, os_store: OpenSearchStore, qd_store: QdrantStore, embedder: Embedder, reranker: Reranker):
         self.os, self.qd, self.embedder, self.reranker = os_store, qd_store, embedder, reranker
 
 
 def build_app(deps: Deps | None = None) -> FastAPI:
+    """Create the FastAPI app. With ``deps=None`` the stores, embedder and reranker are built from
+    env vars at start-up.
+    """
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if deps is None:
@@ -107,11 +117,14 @@ def build_app(deps: Deps | None = None) -> FastAPI:
         filters = req.filters.model_dump(mode="json", exclude_none=True)
         t: dict[str, float] = {}
         t0 = time.perf_counter()
+        # Embedding can be CPU-heavy or a blocking HTTP call, so run it in a thread and keep the
+        # event loop free for other requests.
         vector = (await asyncio.to_thread(d.embedder.embed, [req.query], "query"))[0]
         t["embed"] = _ms(t0)
 
         t0 = time.perf_counter()
         try:
+            # Both stores are queried at the same time; latency is the slower of the two, not the sum.
             bm25, dense = await asyncio.gather(
                 d.os.search(req.query, req.candidates, filters),
                 d.qd.search(vector, req.candidates, filters),
@@ -121,6 +134,7 @@ def build_app(deps: Deps | None = None) -> FastAPI:
         t["search"] = _ms(t0)
 
         t0 = time.perf_counter()
+        # Up to 2 x candidates hits come back (fewer when both stores agree); keep the best by RRF.
         fused = rrf({"bm25": bm25, "vector": dense}, k=RRF_K)[: req.candidates]
         t["fuse"] = _ms(t0)
 
@@ -130,6 +144,8 @@ def build_app(deps: Deps | None = None) -> FastAPI:
 
         for stage, ms in t.items():
             SEARCH_STAGE_SECONDS.labels(stage).observe(ms / 1000)
+        # Tell the caller which of these articles were corrected by newer ones. Old articles are kept
+        # in the results on purpose: the model is told to prefer the newer one.
         sup = await d.os.superseded_by(sorted({h["article_id"] for h in ranked}))
         hits = [Hit(**h, superseded_by=sup.get(h["article_id"], [])) for h in ranked]
         return SearchResponse(hits=hits, embedder=d.embedder.name, reranker=d.reranker.name, timings_ms=t)
@@ -138,6 +154,7 @@ def build_app(deps: Deps | None = None) -> FastAPI:
 
 
 def _ms(t0: float) -> float:
+    """Milliseconds since ``t0``, rounded for the response."""
     return round((time.perf_counter() - t0) * 1000, 2)
 
 

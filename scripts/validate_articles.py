@@ -15,6 +15,7 @@ from shared.corpus import load_corpus  # noqa: E402
 
 
 def main(paths: list[Path]) -> int:
+    """Validate the given files or directories and print every error. Returns 1 if any were found."""
     report = load_corpus(paths)
     for e in report.errors:
         print(f"ERROR {e}")

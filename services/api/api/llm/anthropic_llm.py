@@ -18,6 +18,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 class AnthropicLLM:
+    """The big hosted model. Unavailable (and skipped by the router) when no API key is set."""
     def __init__(self, model: str, api_key_env: str = "ANTHROPIC_API_KEY", effort: str = "low",
                  max_tokens: int = 2048, timeout_s: float = 60.0, client: Any = None):
         self.model = model
@@ -32,12 +33,15 @@ class AnthropicLLM:
             self._client = anthropic.AsyncAnthropic(api_key=self._key, timeout=timeout_s, max_retries=1)
 
     def available(self) -> bool:
+        """True when an API key was found and a client was created."""
         return self._client is not None
 
     def _params(self, question: str, sources: list[Source]) -> dict[str, Any]:
+        """Request parameters for an answer: the shared system prompt and the numbered sources."""
         return self._chat(SYSTEM_PROMPT, build_prompt(question, sources))
 
     def _chat(self, system: str, user: str) -> dict[str, Any]:
+        """Request parameters for one system + user exchange."""
         return {
             "model": self.model,
             "max_tokens": self.max_tokens,
@@ -50,12 +54,18 @@ class AnthropicLLM:
         }
 
     async def generate(self, question: str, sources: list[Source]) -> Generation:
+        """Answer a question from sources in one call."""
         return await self._create(self._params(question, sources))
 
     async def complete(self, system: str, user: str) -> Generation:
+        """Free-form completion, used by the research planner and writer."""
         return await self._create(self._chat(system, user))
 
     async def _create(self, params: dict[str, Any]) -> Generation:
+        """Send the request and convert the result. HTTP and connection errors become
+        ProviderUnavailable (the breaker counts them); a refusal becomes ProviderRefused (the
+        breaker does not).
+        """
         if not self.available():
             raise ProviderUnavailable(f"{self.name}: no API key configured")
         import anthropic
@@ -76,6 +86,7 @@ class AnthropicLLM:
         )
 
     async def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]:
+        """Stream answer text as it is generated, for the WebSocket endpoint."""
         if not self.available():
             raise ProviderUnavailable(f"{self.name}: no API key configured")
         import anthropic

@@ -15,6 +15,10 @@ from api.llm.ollama import OllamaLLM
 
 
 def make_llm(spec: str | None):
+    """Turn a spec like ``ollama:qwen2.5:7b`` into a provider object; ``none`` or empty disables the
+    slot. Only the text before the first colon is the provider, so model names may contain
+    colons.
+    """
     if not spec or spec == "none":
         return None
     provider, _, model = spec.partition(":")

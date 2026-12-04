@@ -22,6 +22,9 @@ MIN_BODY_CHARS = 200
 
 class Article(BaseModel):
     # --- required ---
+    """One input article, exactly as a corpus line must look. Pydantic validates every field when an
+    Article is built, so a bad line fails with a clear message instead of reaching the index.
+    """
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{2,127}$")
     title: str = Field(min_length=3)
     body: str = Field(min_length=MIN_BODY_CHARS)

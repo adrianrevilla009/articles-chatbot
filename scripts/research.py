@@ -10,6 +10,7 @@ HEADERS = {"apikey": os.getenv("API_KEY", "demo-key"), "content-type": "applicat
 
 
 def call(method: str, path: str, body: dict | None = None) -> dict:
+    """Call the gateway with the API key and return the JSON response."""
     req = urllib.request.Request(BASE + path, method=method, headers=HEADERS,
                                  data=json.dumps(body).encode() if body else None)
     with urllib.request.urlopen(req) as r:
