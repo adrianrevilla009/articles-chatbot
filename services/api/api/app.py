@@ -36,6 +36,7 @@ log = logging.getLogger("api")
 
 
 class Filters(BaseModel):
+    """Optional metadata filters passed through to the retrieval service."""
     section: str | None = None
     source: str | None = None
     tags: list[str] | None = None
@@ -44,6 +45,7 @@ class Filters(BaseModel):
 
 
 class AskRequest(BaseModel):
+    """Body of POST /v1/ask, and of each WebSocket message."""
     question: str = Field(min_length=3, max_length=2000)
     k: int = Field(default=5, ge=1, le=20)
     filters: Filters = Field(default_factory=Filters)
@@ -52,18 +54,23 @@ class AskRequest(BaseModel):
 
 
 class ResearchRequest(BaseModel):
+    """Body of POST /v1/research."""
     topic: str = Field(min_length=3, max_length=500)
     max_subquestions: int = Field(default=4, ge=1, le=8)
     filters: Filters = Field(default_factory=Filters)
 
 
 class FeedbackRequest(BaseModel):
+    """Body of POST /v1/feedback: a rating for an earlier answer, joined by its request id."""
     request_id: str = Field(min_length=1, max_length=100)
     rating: int = Field(ge=-1, le=1, description="1 helpful, -1 not helpful, 0 neutral")
     comment: str | None = Field(default=None, max_length=2000)
 
 
 class Citation(BaseModel):
+    """A source the answer cites, with a short snippet. ``superseded_by`` lists newer articles that
+    correct it.
+    """
     n: int
     article_id: str
     chunk_id: str
@@ -76,6 +83,7 @@ class Citation(BaseModel):
 
 
 class QuoteOut(BaseModel):
+    """A verified verbatim quote, with its offsets in the full article body."""
     n: int
     chunk_id: str
     text: str
@@ -84,6 +92,9 @@ class QuoteOut(BaseModel):
 
 
 class AskResponse(BaseModel):
+    """Everything the API returns for one question: the answer, its evidence, and how it was
+    produced.
+    """
     request_id: str
     mode: str
     answer: str
@@ -102,6 +113,9 @@ class AskResponse(BaseModel):
 
 
 def router_from_env() -> ModelRouter:
+    """Build the model router from SMALL_LLM, SMALL_LLM_FALLBACK, BIG_LLM and the timeout and
+    breaker settings.
+    """
     return ModelRouter(
         small=make_llm(os.getenv("SMALL_LLM", "mock:small")),
         small_fallback=make_llm(os.getenv("SMALL_LLM_FALLBACK", "none")),
@@ -113,6 +127,9 @@ def router_from_env() -> ModelRouter:
 
 
 def redis_from_env():
+    """Redis client from REDIS_URL, or None. Short timeouts so a slow Redis cannot slow down
+    requests.
+    """
     url = os.getenv("REDIS_URL")
     if not url:
         return None
@@ -122,17 +139,26 @@ def redis_from_env():
 
 
 def cache_from_env(redis) -> AnswerCache:
+    """Answer cache with TTL and semantic threshold from env vars. Works with redis=None (cache
+    off).
+    """
     return AnswerCache(redis, ttl_s=int(os.getenv("CACHE_TTL_S", "3600")),
                        semantic_threshold=float(os.getenv("SEMANTIC_CACHE_THRESHOLD", "0.95")))
 
 
 def bus_from_env():
+    """Kafka event bus if KAFKA_BOOTSTRAP is set, otherwise an in-memory bus so the API runs without
+    Kafka.
+    """
     bootstrap = os.getenv("KAFKA_BOOTSTRAP")
     return KafkaBus(bootstrap) if bootstrap else MemoryBus()
 
 
 def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | None = None,
               cache: AnswerCache | None = None, embedder=None, bus=None, jobs: JobStore | None = None) -> FastAPI:
+    """Create the API app. Every dependency can be passed in, which is how unit tests run the full
+    API with fakes; anything left as None is built from env vars at start-up.
+    """
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if os.getenv("LOG_FORMAT", "json") == "json" and router is None:
@@ -140,6 +166,7 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
         client = retrieval or httpx.AsyncClient(
             base_url=os.getenv("RETRIEVAL_URL", "http://localhost:8001"), timeout=10.0
         )
+        # Only connect to Redis when something still needs it (tests usually pass both in).
         redis = None if cache is not None and jobs is not None else redis_from_env()
         app.state.router = router or router_from_env()
         app.state.cache = cache or cache_from_env(redis)
@@ -154,6 +181,7 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
     app = FastAPI(title="articles-chatbot api", version="0.4.0", lifespan=lifespan)
     app.mount("/metrics", make_asgi_app())
 
+    # Shared by REST and WebSocket: run the pipeline, then record metrics and the trace event.
     async def run_ask(inp: AskInput, emit=None, stream_tokens: bool = False) -> dict:
         try:
             out = await (app.state.pipeline.run(inp, emit, stream_tokens) if emit
@@ -203,6 +231,8 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
                        req.use_cache, req.include_contexts)
         return await run_ask(inp)
 
+    # 202 Accepted: the job is only queued here. The research worker picks it up from Kafka and the
+    # client polls GET /v1/research/{id} for progress and the result.
     @app.post("/v1/research", status_code=202)
     async def research(req: ResearchRequest) -> dict:
         if app.state.jobs is None:
@@ -230,6 +260,7 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
             raise HTTPException(503, "feedback queue unavailable") from e
         return {"status": "accepted"}
 
+    # One WebSocket connection can ask many questions in a row; each gets stage, token and final events.
     @app.websocket("/v1/ws/ask")
     async def ws_ask(ws: WebSocket) -> None:
         await ws.accept()

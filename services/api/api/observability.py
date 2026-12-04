@@ -25,6 +25,7 @@ _STATE = {"closed": 0, "half_open": 1, "open": 2}
 
 
 def observe_ask(out: dict, router_status: dict) -> None:
+    """Update the Prometheus metrics from one finished /v1/ask response."""
     ASK_REQUESTS.labels(out.get("mode", "?"), out.get("cache", "?"), out.get("preprocess", {}).get("route", "?")).inc()
     for stage, ms in out.get("timings_ms", {}).items():
         STAGE_SECONDS.labels(stage).observe(ms / 1000)
@@ -55,6 +56,9 @@ def trace_event(out: dict) -> dict:
 
 
 class JsonFormatter(logging.Formatter):
+    """Log formatter that writes one JSON object per line, which log tools can parse without
+    regexes.
+    """
     def format(self, record: logging.LogRecord) -> str:
         payload = {"ts": round(record.created, 3), "level": record.levelname, "logger": record.name,
                    "msg": record.getMessage()}
@@ -67,6 +71,7 @@ class JsonFormatter(logging.Formatter):
 
 
 def setup_logging() -> None:
+    """Send all logs through JsonFormatter at INFO level, and quiet httpx's per-request logs."""
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()

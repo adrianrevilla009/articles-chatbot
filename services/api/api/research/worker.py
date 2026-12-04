@@ -27,6 +27,9 @@ log = logging.getLogger("api.research.worker")
 
 
 def http_fns(api: httpx.AsyncClient, retrieval: httpx.AsyncClient):
+    """Build the two functions the workflow needs, backed by HTTP calls: ``ask`` (the API's /v1/ask,
+    with contexts) and ``search`` (the retrieval service).
+    """
     async def ask(question: str, filters: dict) -> dict:
         r = await api.post("/v1/ask", json={"question": question, "include_contexts": True, "filters": filters})
         if r.status_code != 200:
@@ -42,6 +45,9 @@ def http_fns(api: httpx.AsyncClient, retrieval: httpx.AsyncClient):
 
 
 async def handle(job_id: str, store: JobStore, workflow: ResearchWorkflow) -> None:
+    """Run one job and record its progress and result. Skips jobs that expired or already finished,
+    because Kafka can deliver a message twice.
+    """
     job = await store.get(job_id)
     if job is None or job["status"] in ("done", "failed"):
         return  # expired, or a redelivery of a finished job
@@ -63,6 +69,7 @@ async def handle(job_id: str, store: JobStore, workflow: ResearchWorkflow) -> No
 
 
 async def run() -> None:
+    """Consumer loop: take one job at a time from research.jobs, run it, then commit the offset."""
     import redis.asyncio as aioredis
 
     store = JobStore(aioredis.from_url(os.environ["REDIS_URL"]))
@@ -92,6 +99,7 @@ async def run() -> None:
 
 
 def main() -> None:
+    """Process entry point: JSON logging, then the consumer loop until SIGTERM."""
     setup_logging()
     asyncio.run(run())
 

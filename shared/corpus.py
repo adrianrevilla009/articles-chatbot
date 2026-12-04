@@ -12,6 +12,9 @@ from shared.article_schema import Article
 
 @dataclass
 class CorpusLine:
+    """One line of a corpus file: where it came from, the raw text, and either the parsed article or
+    the error.
+    """
     where: str  # "file:line"
     raw: str
     article: Article | None = None
@@ -20,15 +23,22 @@ class CorpusLine:
 
 @dataclass
 class CorpusReport:
+    """Result of loading a corpus: every line plus corpus-level errors (duplicate ids, missing
+    supersedes targets).
+    """
     lines: list[CorpusLine] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     @property
     def articles(self) -> list[Article]:
+        """The valid articles, in file order."""
         return [ln.article for ln in self.lines if ln.article is not None]
 
 
 def iter_files(paths: list[Path]) -> list[Path]:
+    """Expand each path into the JSONL files to read: a directory gives its *.jsonl files, a file
+    gives itself.
+    """
     return [f for p in paths for f in (sorted(p.glob("*.jsonl")) if p.is_dir() else [p])]
 
 

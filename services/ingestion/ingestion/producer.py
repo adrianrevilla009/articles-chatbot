@@ -22,6 +22,9 @@ from shared.corpus import load_corpus
 
 
 async def publish(paths: list[Path], allow_invalid: bool) -> int:
+    """Validate the corpus files and, if they are clean, send one Kafka message per article. Returns
+    a process exit code: 0 on success, 1 when validation errors stopped the publish.
+    """
     report = load_corpus(paths)
     for e in report.errors:
         print(f"ERROR {e}", file=sys.stderr)
@@ -42,6 +45,7 @@ async def publish(paths: list[Path], allow_invalid: bool) -> int:
 
 
 def main() -> None:
+    """Command-line entry point: ``python -m ingestion.producer [paths] [--allow-invalid]``."""
     ap = argparse.ArgumentParser()
     ap.add_argument("paths", nargs="*", type=Path, default=[Path("data/articles")])
     ap.add_argument("--allow-invalid", action="store_true")

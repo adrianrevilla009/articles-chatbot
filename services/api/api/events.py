@@ -23,12 +23,16 @@ TOPIC_RESEARCH = os.getenv("TOPIC_RESEARCH", "research.jobs")
 
 
 class KafkaBus:
+    """Publishes JSON events to Kafka. The producer is created on first use, so the API starts even
+    when Kafka is not up yet.
+    """
     def __init__(self, bootstrap: str):
         self.bootstrap = bootstrap
         self._producer = None
         self.dropped = 0
 
     async def _get(self):
+        """Return the producer, starting it on first call."""
         if self._producer is None:
             from aiokafka import AIOKafkaProducer
 
@@ -43,6 +47,9 @@ class KafkaBus:
         await p.send_and_wait(topic, key=key.encode(), value=json.dumps(value, default=str).encode())
 
     async def publish_nowait(self, topic: str, key: str, value: dict[str, Any]) -> None:
+        """Publish, but on failure only count and log it. Used for trace events, which must never
+        fail a user request.
+        """
         try:
             await self.publish(topic, key, value)
         except Exception as e:  # noqa: BLE001
@@ -50,6 +57,7 @@ class KafkaBus:
             log.warning("dropped %s event: %r", topic, e)
 
     async def close(self) -> None:
+        """Flush and stop the producer on shutdown."""
         if self._producer is not None:
             await self._producer.stop()
 

@@ -29,6 +29,9 @@ from evals.run_eval import load_jsonl  # noqa: E402
 
 
 def make_judge(spec: str):
+    """Build the Ragas judge model from a spec: anthropic:<model> or ollama:<model> (via Ollama's
+    OpenAI-compatible API).
+    """
     from ragas.llms import llm_factory
 
     provider, _, model = spec.partition(":")
@@ -45,6 +48,7 @@ def make_judge(spec: str):
 
 
 async def main_async(args) -> None:
+    """Ask every golden question, score each answer with Ragas, and write the report."""
     from ragas.metrics.collections import ContextRelevance, Faithfulness
 
     judge = make_judge(args.judge)
@@ -81,6 +85,7 @@ async def main_async(args) -> None:
 
 
 def main() -> None:
+    """Command-line entry point."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--judge", default="ollama:qwen2.5:7b")
     ap.add_argument("--base-url", default=os.getenv("GATEWAY_URL", "http://localhost:8000"))

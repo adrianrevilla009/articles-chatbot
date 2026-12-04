@@ -31,6 +31,7 @@ LIST_FIELDS = ("authors", "tags", "supersedes")
 
 
 def read_rows(path: Path) -> list[dict]:
+    """Load rows from a CSV, JSON (a list, or an object with an "articles" list) or JSONL file."""
     text = path.read_text(encoding="utf-8-sig")
     if path.suffix.lower() == ".csv":
         return list(csv.DictReader(text.splitlines()))
@@ -41,11 +42,17 @@ def read_rows(path: Path) -> list[dict]:
 
 
 def slug(s: str, n: int = 60) -> str:
+    """ASCII, lowercase, hyphen-separated version of ``s``, at most ``n`` characters. Used to make
+    ids.
+    """
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:n].strip("-")
 
 
 def clean_body(s: str) -> str:
+    """Turn an HTML or messy text body into plain text: paragraph breaks kept, tags and entities
+    removed.
+    """
     s = re.sub(r"<\s*(br|/p)\s*/?>", "\n\n", s, flags=re.I)
     s = html.unescape(re.sub(r"<[^>]+>", "", s))
     s = re.sub(r"[ \t]+", " ", s)
@@ -53,6 +60,9 @@ def clean_body(s: str) -> str:
 
 
 def iso_utc(v: str) -> str:
+    """Parse an ISO date-time and return it in UTC with a Z suffix. Dates without a timezone are
+    taken as UTC.
+    """
     dt = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
@@ -60,6 +70,9 @@ def iso_utc(v: str) -> str:
 
 
 def convert(row: dict, mapping: dict[str, str], defaults: dict[str, str]) -> dict:
+    """Map one input row to a corpus article: rename columns, fill defaults, split list fields,
+    normalise dates, clean the body, and make an id if missing.
+    """
     out = {target: row.get(col) for target, col in mapping.items()}
     for k, v in row.items():
         out.setdefault(k, v)
@@ -81,6 +94,9 @@ def convert(row: dict, mapping: dict[str, str], defaults: dict[str, str]) -> dic
 
 
 def main() -> int:
+    """Command-line entry point: convert, write the JSONL, then validate it with the same rules as
+    ingestion.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("src", type=Path)
     ap.add_argument("dst", type=Path)

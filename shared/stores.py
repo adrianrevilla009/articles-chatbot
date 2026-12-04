@@ -53,15 +53,20 @@ def point_id(chunk_id: str) -> str:
 
 
 def _chunk_doc(chunk: Chunk) -> dict[str, Any]:
+    """The JSON stored for a chunk: every field except the embedding (vectors live only in Qdrant)."""
     return chunk.model_dump(mode="json", exclude={"embedding"})
 
 
 class OpenSearchStore:
+    """Keyword (BM25) side of the hybrid search, talking to OpenSearch over its REST API."""
     def __init__(self, url: str, index: str = "chunks", client: httpx.AsyncClient | None = None):
         self.index = index
         self.http = client or httpx.AsyncClient(base_url=url, timeout=10.0)
 
     async def ensure_index(self) -> None:
+        """Create the index with OPENSEARCH_MAPPING if it does not exist yet. Safe to call on every
+        start.
+        """
         r = await self.http.head(f"/{self.index}")
         if r.status_code == 404:
             r = await self.http.put(f"/{self.index}", json=OPENSEARCH_MAPPING)
@@ -69,6 +74,9 @@ class OpenSearchStore:
                 r.raise_for_status()
 
     async def delete_article(self, article_id: str) -> None:
+        """Delete every chunk of one article. Called before re-indexing it so no old chunks are left
+        behind.
+        """
         r = await self.http.post(
             f"/{self.index}/_delete_by_query?refresh=true&conflicts=proceed",
             json={"query": {"term": {"article_id": article_id}}},
@@ -76,6 +84,9 @@ class OpenSearchStore:
         r.raise_for_status()
 
     async def upsert(self, chunks: list[Chunk]) -> None:
+        """Index chunks with one bulk request, using the chunk id as document id so a re-index
+        overwrites instead of duplicating.
+        """
         if not chunks:
             return
         lines: list[str] = []
@@ -94,6 +105,9 @@ class OpenSearchStore:
             raise RuntimeError(f"OpenSearch bulk error: {first['index']['error']}")
 
     async def search(self, query: str, size: int, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """BM25 search over chunk text and title (title counts double), restricted by the filters.
+        Returns hits in rank order.
+        """
         body = {
             "size": size,
             "_source": HIT_FIELDS,
@@ -112,6 +126,10 @@ class OpenSearchStore:
         """For each given article id, which articles in the corpus declare they supersede it."""
         if not article_ids:
             return {}
+        # The link is stored on the newer article ("I supersede X"), but we need the reverse
+        # ("X is superseded by ..."). One aggregation does it: find chunks whose `supersedes`
+        # contains any of our ids, group them by that id ("old"), and inside each group list the
+        # article ids that point at it ("new"). size 0 because we only want the groups, not the hits.
         body = {
             "size": 0,
             "query": {"terms": {"supersedes": article_ids}},
@@ -130,6 +148,7 @@ class OpenSearchStore:
         return out
 
     async def ping(self) -> bool:
+        """True if OpenSearch answers. Used by health checks and the worker's start-up wait."""
         try:
             return (await self.http.get("/_cluster/health")).status_code == 200
         except httpx.HTTPError:
@@ -137,6 +156,9 @@ class OpenSearchStore:
 
 
 def _os_filters(filters: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Translate the API's filters into OpenSearch ``filter`` clauses (exact term matches and a date
+    range).
+    """
     out: list[dict[str, Any]] = []
     for key, val in (filters or {}).items():
         if val in (None, [], ""):
@@ -151,6 +173,9 @@ def _os_filters(filters: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def _qdrant_filter(filters: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Translate the same filters into Qdrant's filter syntax, so both stores search the same subset
+    of chunks.
+    """
     must: list[dict[str, Any]] = []
     for key, val in (filters or {}).items():
         if val in (None, [], ""):
@@ -165,11 +190,16 @@ def _qdrant_filter(filters: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 class QdrantStore:
+    """Vector side of the hybrid search, talking to Qdrant over its REST API."""
     def __init__(self, url: str, collection: str = "chunks", client: httpx.AsyncClient | None = None):
         self.collection = collection
         self.http = client or httpx.AsyncClient(base_url=url, timeout=10.0)
 
     async def ensure_collection(self, dim: int, embedder_name: str) -> None:
+        """Create the collection for vectors of size ``dim`` with cosine distance, plus indexes on
+        the filter fields. If the collection exists with another vector size, stop with a clear
+        error: the embedder changed and the index must be rebuilt.
+        """
         r = await self.http.get(f"/collections/{self.collection}")
         if r.status_code == 200:
             size = r.json()["result"]["config"]["params"]["vectors"]["size"]
@@ -193,6 +223,7 @@ class QdrantStore:
             )
 
     async def delete_article(self, article_id: str) -> None:
+        """Delete every point (chunk vector) of one article."""
         r = await self.http.post(
             f"/collections/{self.collection}/points/delete?wait=true",
             json={"filter": {"must": [{"key": "article_id", "match": {"value": article_id}}]}},
@@ -200,6 +231,9 @@ class QdrantStore:
         r.raise_for_status()
 
     async def upsert(self, chunks: list[Chunk]) -> None:
+        """Write chunk vectors with their metadata as payload. Point ids come from point_id(), so
+        re-indexing overwrites.
+        """
         if not chunks:
             return
         points = []
@@ -211,6 +245,7 @@ class QdrantStore:
         r.raise_for_status()
 
     async def search(self, vector: list[float], size: int, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Nearest-neighbour search for ``vector`` within the filters. Returns hits in rank order."""
         body: dict[str, Any] = {"query": vector, "limit": size, "with_payload": HIT_FIELDS}
         flt = _qdrant_filter(filters)
         if flt:
@@ -220,6 +255,7 @@ class QdrantStore:
         return [{**p["payload"], "score": p["score"]} for p in r.json()["result"]["points"]]
 
     async def ping(self) -> bool:
+        """True if Qdrant answers."""
         try:
             return (await self.http.get("/readyz")).status_code == 200
         except httpx.HTTPError:

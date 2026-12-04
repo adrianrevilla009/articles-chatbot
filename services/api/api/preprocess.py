@@ -21,7 +21,12 @@ _PII_PATTERNS: list[tuple[str, re.Pattern]] = [
 
 
 def _luhn_ok(digits: str) -> bool:
+    """Luhn checksum, which every real card number passes. Lets the scrubber leave other long
+    numbers (revenue, ids) alone.
+    """
     total, alt = 0, False
+    # From the right, double every second digit (subtracting 9 if that gives two digits), then sum.
+    # Valid card numbers give a multiple of 10.
     for ch in reversed(digits):
         d = int(ch)
         if alt:
@@ -32,7 +37,12 @@ def _luhn_ok(digits: str) -> bool:
 
 
 def scrub_pii(text: str) -> tuple[str, list[str]]:
+    """Replace personal data in ``text`` with placeholders like [EMAIL]. Returns the new text and
+    the kinds found.
+    """
     found: list[str] = []
+    # Patterns run in list order, so an email is replaced before the IP or phone patterns could
+    # match parts of it.
     for kind, pat in _PII_PATTERNS:
         def repl(m: re.Match, kind=kind) -> str:
             if kind == "card" and not _luhn_ok(re.sub(r"\D", "", m.group())):
@@ -62,12 +72,18 @@ _INJECTION_RULES: list[tuple[str, re.Pattern, bool]] = [
 
 @dataclass
 class InjectionVerdict:
+    """Result of the injection screen: blocked or not, and which rules matched."""
     blocked: bool
     rules: list[str] = field(default_factory=list)
 
 
 def screen_injection(text: str) -> InjectionVerdict:
+    """Check text against the injection rules. Blocks on one hard rule or on two soft rules
+    together.
+    """
     hits = [(rid, hard) for rid, pat, hard in _INJECTION_RULES if pat.search(text)]
+    # Soft rules alone are common in harmless questions ("act as" a reviewer), so one soft hit is
+    # allowed; two together are a strong signal.
     blocked = any(h for _, h in hits) or len(hits) >= 2
     return InjectionVerdict(blocked, [rid for rid, _ in hits])
 
@@ -81,6 +97,7 @@ _MULTI_PART = re.compile(r"\?.+\?|\b(and also|as well as|both|each of)\b", re.I 
 
 @dataclass
 class Route:
+    """Which model size should answer ("small" or "big") and why."""
     model: str  # "small" | "big"
     reasons: list[str]
 
@@ -99,6 +116,7 @@ def route_question(question: str) -> Route:
 
 @dataclass
 class Preprocessed:
+    """Output of preprocess(): the cleaned question and what each check found."""
     question: str  # scrubbed: this is what goes to cache, retrieval, models and logs
     pii: list[str]
     injection: InjectionVerdict
@@ -115,6 +133,9 @@ def quarantine_reason(source_text: str) -> list[str]:
 
 
 def preprocess(question: str) -> Preprocessed:
+    """Run the three checks in order: normalise whitespace, scrub PII, then screen and route the
+    scrubbed text.
+    """
     clean = " ".join(question.split())
     clean, pii = scrub_pii(clean)
     return Preprocessed(clean, pii, screen_injection(clean), route_question(clean))

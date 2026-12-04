@@ -23,6 +23,7 @@ log = logging.getLogger("api.router")
 
 
 class AllModelsFailed(Exception):
+    """Every model in the chain was skipped or failed. ``attempts`` says what happened to each."""
     def __init__(self, attempts: list[dict]):
         super().__init__("all models failed")
         self.attempts = attempts
@@ -30,12 +31,16 @@ class AllModelsFailed(Exception):
 
 @dataclass
 class RouteResult:
+    """A successful generation, the route used, and every attempt made to get it."""
     generation: Generation
     route: str
     attempts: list[dict] = field(default_factory=list)
 
 
 class ModelRouter:
+    """Chooses which model answers, falls back when one fails, and keeps a circuit breaker per model
+    slot.
+    """
     def __init__(self, small: LLM | None, small_fallback: LLM | None, big: LLM | None,
                  timeout_s: float = 60.0, failure_threshold: int = 3, reset_after_s: float = 30.0):
         self.slots = {"small": small, "small_fallback": small_fallback, "big": big}
@@ -45,10 +50,16 @@ class ModelRouter:
         }
 
     def chain(self, route: str) -> list[tuple[str, LLM]]:
+        """Ordered (slot, model) pairs to try for a route. Empty slots are left out."""
+        # Small route: try cheap models first and pay for the big one only if both small ones fail.
+        # Big route: the big model first; small models are a lower-quality answer, better than none.
         order = ["small", "small_fallback", "big"] if route == "small" else ["big", "small", "small_fallback"]
         return [(slot, self.slots[slot]) for slot in order if self.slots[slot] is not None]
 
     def _skip_reason(self, slot: str, model: LLM) -> str | None:
+        """Why a model should not be called right now (not configured, breaker open), or None if it
+        can be.
+        """
         if not model.available():
             return "not_configured"
         if not self.breakers[slot].allow():
@@ -56,6 +67,7 @@ class ModelRouter:
         return None
 
     def _fail(self, slot: str, e: BaseException) -> str:
+        """Record a failed call on the slot's breaker and return the outcome label for ``attempts``."""
         if isinstance(e, ProviderRefused):
             self.breakers[slot].record_success()  # the provider is healthy, it just declined
             return "refused"
@@ -64,6 +76,9 @@ class ModelRouter:
 
     async def generate(self, question: str, sources: list[Source], route: str,
                        exclude: set[str] = frozenset()) -> RouteResult:
+        """Answer from sources using the first model in the route's chain that succeeds. ``exclude``
+        skips slots (used when escalating after a failed check).
+        """
         return await self._walk(route, exclude, lambda m: m.generate(question, sources))
 
     async def complete(self, system: str, user: str, route: str = "big") -> RouteResult:
@@ -71,6 +86,7 @@ class ModelRouter:
         return await self._walk(route, frozenset(), lambda m: m.complete(system, user))
 
     async def _walk(self, route: str, exclude, call) -> RouteResult:
+        """Try each model in the chain until one call succeeds. Shared by generate() and complete()."""
         attempts: list[dict] = []
         for slot, model in self.chain(route):
             if slot in exclude:
@@ -79,6 +95,8 @@ class ModelRouter:
                 attempts.append({"slot": slot, "model": model.name, "outcome": reason})
                 continue
             try:
+                # wait_for cancels the call if it takes longer than the timeout and raises TimeoutError,
+                # which is handled like any other failure below.
                 gen = await asyncio.wait_for(call(model), self.timeout_s)
             except Exception as e:  # noqa: BLE001 - any provider failure moves on to the next model
                 outcome = self._fail(slot, e)
@@ -98,8 +116,10 @@ class ModelRouter:
             if reason := self._skip_reason(slot, model):
                 attempts.append({"slot": slot, "model": model.name, "outcome": reason})
                 continue
-            sent = False
+            sent = False  # becomes True once the first token has gone to the client
             try:
+                # Wait (with the timeout) only for the first token. That is when we find out whether
+                # this model works; after it, tokens are passed through as they arrive.
                 agen = model.stream(question, sources).__aiter__()
                 first = await asyncio.wait_for(agen.__anext__(), self.timeout_s)
                 sent = True
@@ -112,6 +132,7 @@ class ModelRouter:
                 outcome = self._fail(slot, e)
                 attempts.append({"slot": slot, "model": model.name, "outcome": outcome})
                 if sent:
+                    # Part of an answer is already on the client's screen: do not start another model.
                     raise AllModelsFailed(attempts) from e
                 continue
             self.breakers[slot].record_success()
@@ -120,6 +141,7 @@ class ModelRouter:
         raise AllModelsFailed(attempts)
 
     def status(self) -> dict:
+        """Per-slot model name, whether it is configured, and breaker state."""
         return {
             slot: {"model": m.name, "configured": m.available(), **self.breakers[slot].snapshot()}
             for slot, m in self.slots.items() if m

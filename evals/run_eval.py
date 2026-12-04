@@ -28,10 +28,14 @@ HERE = ROOT / "evals"
 
 
 def load_jsonl(p: Path) -> list[dict]:
+    """Read a JSONL file into a list of dicts, skipping blank lines."""
     return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def ask(client: httpx.Client, question: str, filters: dict | None = None) -> tuple[int, dict, float]:
+    """POST one question with the cache off. Retries on 429 (rate limited) with back-off. Returns
+    status, JSON body and latency in ms.
+    """
     body = {"question": question, "k": 5, "use_cache": False, "filters": filters or {}}
     for attempt in range(5):
         t0 = time.perf_counter()
@@ -43,6 +47,9 @@ def ask(client: httpx.Client, question: str, filters: dict | None = None) -> tup
 
 
 def run(base_url: str, api_key: str, corpus: Path) -> dict:
+    """Run both sets against the stack at ``base_url`` and return the summary, the models used and
+    every per-item row.
+    """
     bodies = {a.id: a.body for a in load_corpus([corpus]).articles}
     golden_rows, red_rows = [], []
     with httpx.Client(base_url=base_url, headers={"apikey": api_key}, timeout=300.0) as c:
@@ -62,6 +69,7 @@ def run(base_url: str, api_key: str, corpus: Path) -> dict:
 
 
 def markdown(report: dict, baseline: dict | None, failures: list[str]) -> str:
+    """Render the summary as a Markdown table, next to the baseline, with any threshold failures."""
     lines = ["## Evaluation", ""]
     lines.append("**Gate: " + ("FAILED" if failures else "passed") + "**")
     lines += [f"- {f}" for f in failures]
@@ -86,6 +94,9 @@ def markdown(report: dict, baseline: dict | None, failures: list[str]) -> str:
 
 
 def main() -> None:
+    """Command-line entry point. Exit code 1 when a threshold fails, which is what makes it a CI
+    gate.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default=os.getenv("GATEWAY_URL", "http://localhost:8000"))
     ap.add_argument("--api-key", default=os.getenv("API_KEY", "ci-key"))

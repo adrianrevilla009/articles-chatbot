@@ -22,6 +22,9 @@ log = logging.getLogger("ingestion.worker")
 
 
 async def wait_for_stores(os_store: OpenSearchStore, qd_store: QdrantStore, attempts: int = 60) -> None:
+    """Poll OpenSearch and Qdrant until both answer. Containers start in any order, so the worker
+    waits instead of crashing.
+    """
     for _ in range(attempts):
         if await os_store.ping() and await qd_store.ping():
             return
@@ -41,6 +44,9 @@ async def bump_corpus_version(redis) -> None:
 
 
 async def run() -> None:
+    """Main loop: prepare the stores, then consume articles.raw in batches, index each article, and
+    commit the batch.
+    """
     embedder = get_embedder()
     os_store = OpenSearchStore(config.OPENSEARCH_URL, config.INDEX_NAME)
     qd_store = QdrantStore(config.QDRANT_URL, config.INDEX_NAME)
@@ -73,6 +79,7 @@ async def run() -> None:
 
     try:
         while not stop.is_set():
+            # Up to 100 messages from all assigned partitions; waits at most 1 s when the topic is idle.
             batches = await consumer.getmany(timeout_ms=1000, max_records=100)
             for msgs in batches.values():
                 for msg in msgs:
@@ -92,6 +99,9 @@ async def run() -> None:
                     log.info(json.dumps({"event": "indexed", "article_id": prepared.article.id,
                                          "chunks": len(prepared.chunks)}))
             if batches:
+                # Commit only now, after every message in the batch was indexed or sent to the DLQ.
+                # A crash before this line means the batch is read again, which is safe because
+                # indexing replaces an article instead of adding to it.
                 await consumer.commit()
                 await bump_corpus_version(redis)
     finally:
@@ -100,6 +110,7 @@ async def run() -> None:
 
 
 def main() -> None:
+    """Process entry point: set up logging and run the consumer loop until SIGTERM."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     asyncio.run(run())

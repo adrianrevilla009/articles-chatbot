@@ -1,3 +1,8 @@
+"""Settings for the ingestion producer and worker, read from environment variables.
+
+Docker Compose sets these for the containers; the defaults suit running on the host against
+the ports Compose publishes (Kafka on localhost:19092, OpenSearch on 9200, Qdrant on 6333).
+"""
 import os
 
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:19092")
