@@ -1,18 +1,42 @@
 # articles-chatbot
 
-A small, production-shaped reference implementation of a news and business Q&A assistant that answers with verifiable citations. It exists to make the production side of LLM systems concrete: hybrid retrieval, model routing and fallback, resilience, caching, async processing, and above all **evaluation** (how do you know an answer is right, and that a change did not break it).
+A production-shaped reference implementation of a news and business Q&A assistant that answers with **verifiable citations**: every quote points at a character range in a stored article, and answers prefer the newer article when one corrects another.
 
-> Status: phases 1 (skeleton), 2 (LLM layer), 3 (evaluation) and 4 (research jobs, observability, load test) are done. By default everything runs offline with mock models; point it at Ollama and an Anthropic key for real answers.
+It exists to make the production side of LLM systems concrete and runnable: hybrid retrieval, model routing and fallback, circuit breakers, caching, prompt-injection and PII handling, async multi-agent research, observability, and above all **evaluation** (how do you know an answer is right, and that a change did not break it).
+
+Everything runs offline by default with deterministic mock models, so tests and CI need no keys. Point it at Ollama and an Anthropic key for real answers.
+
+## What to look at
+
+| Topic | Where |
+|---|---|
+| The whole request flow in one function | [`services/api/api/pipeline.py`](services/api/api/pipeline.py) |
+| Hybrid search, RRF, rerank, supersession | [`services/retrieval/`](services/retrieval/retrieval/app.py), [`fusion.py`](services/retrieval/retrieval/fusion.py) |
+| Routing, fallback chain, circuit breakers | [`router.py`](services/api/api/router.py), [`breaker.py`](services/api/api/breaker.py) |
+| Citation, quote and faithfulness checks | [`postprocess.py`](services/api/api/postprocess.py) |
+| PII, injection screen, difficulty routing | [`preprocess.py`](services/api/api/preprocess.py) |
+| Golden set, red-team set, CI gate | [`evals/`](evals/), [docs/EVALUATION.md](docs/EVALUATION.md) |
+| Multi-agent research jobs | [`services/api/api/research/`](services/api/api/research/workflow.py) |
+| Kafka ingestion with exact chunk offsets | [`services/ingestion/`](services/ingestion/ingestion/worker.py), [`shared/chunking.py`](shared/chunking.py) |
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the 11 components, request, ingestion and research flows, design decisions
+- [docs/EVALUATION.md](docs/EVALUATION.md): sets, metrics, the CI gate, Ragas, what the evaluation caught
+- [docs/SCALING.md](docs/SCALING.md): observability, load-test numbers, how each component scales, cost levers
+- [docs/CORPUS.md](docs/CORPUS.md): bringing your own articles; [docs/ARTICLE_FORMAT.md](docs/ARTICLE_FORMAT.md): the format
+- [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md): a 15-minute demo script
+- [INTERVIEW_QA.md](INTERVIEW_QA.md): design and evaluation questions with answers that point into the code
 
 ## Quick start
 
-Needs Docker with Compose v2 (the stack is capped at about 3 GB of RAM) and Python 3.11+ for the tests.
+Needs Docker with Compose v2 (the stack is capped at about 3 GB of RAM) and Python 3.11+ for tests and evals.
 
 ```bash
-make up        # build and start the 9 long-running containers, waits until healthy
+make up        # build and start the stack, waits until healthy
 make ingest    # validate data/articles/*.jsonl and publish it to Kafka; the worker indexes it
 make ask Q="What was Acme third-quarter revenue?"
-make status    # which models are configured, circuit breaker states, cache health
+make status    # configured models, circuit breakers, cache
 ```
 
 On Windows (PowerShell, no `make` needed):
@@ -22,6 +46,8 @@ On Windows (PowerShell, no `make` needed):
 ./scripts/dev.ps1 ingest
 ./scripts/dev.ps1 ask "What was Acme third-quarter revenue?"
 ```
+
+`make reset` removes all indexes, vectors, topics and cached answers.
 
 ### Real models
 
@@ -36,7 +62,7 @@ memory=5GB
 
 then `wsl --shutdown` and restart Docker Desktop. Expect 20 to 60 seconds per answer from a 7B model on a laptop CPU; `LLM_TIMEOUT_S` in `.env` controls when the router gives up and falls back.
 
-Or with curl, through the gateway:
+## Using it
 
 ```bash
 curl -s localhost:8000/v1/ask \
@@ -63,19 +89,13 @@ python -m websockets "ws://localhost:8000/v1/ws/ask?apikey=demo-key"
 
 You get `stage` events (preprocess, cache, retrieve, generate, postprocess), `token` events, then one `final` event with the same body as `/v1/ask`.
 
-| Port | What | Exposed |
-|---|---|---|
-| 8000 | Kong proxy, the only public entry point | all interfaces |
-| 8001 | Kong admin API | localhost |
-| 8080 | API service directly (bypasses gateway) | localhost |
-| 8081 | Retrieval service directly (`POST /v1/search`) | localhost |
-| 9200 | OpenSearch | localhost |
-| 6333 | Qdrant (dashboard at `/dashboard`) | localhost |
-| 19092 | Redpanda Kafka API | localhost |
-| 6379 | Redis (answer cache, research jobs) | localhost |
-| 9090 / 3000 | Prometheus / Grafana (`observability` profile) | localhost |
+Research and feedback:
 
-`make reset` removes all indexes, vectors and topics.
+```bash
+make research T="Northwind and Helio merger"   # async multi-agent job: prints progress, the brief, critic notes
+curl -s localhost:8000/v1/feedback -H 'apikey: demo-key' -H 'content-type: application/json' \
+  -d '{"request_id": "<from a response>", "rating": 1}'
+```
 
 ## Architecture
 
@@ -91,57 +111,7 @@ client -> [1] Kong (key, rate limit) -> [2] API (FastAPI, REST + WebSocket)
                                    <- traces, feedback
 ```
 
-**How the 11 components were read.** The architecture diagram in the project doc did not come through, so the list was inferred from its text: the gateway, the API, preprocess, cache, the retrieval service, OpenSearch, Qdrant, the LLM gateway, postprocess, the Kafka-compatible broker, and the ingestion worker. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the table of what each does and what phase 1 builds, both flows, and the design decisions.
-
-## Repository layout
-
-```
-gateway/kong.yml             Kong declarative config: routes, key-auth, rate limits
-services/api/                public API: /v1/ask, /v1/ws/ask, /v1/research, /v1/feedback; pipeline stages, providers,
-                             research workflow and worker (same image)
-services/retrieval/          POST /v1/search: BM25 + vectors, RRF, rerank
-services/ingestion/          producer (JSONL -> Kafka) and worker (Kafka -> stores)
-shared/                      article schema, corpus loader, chunking, embedder, store clients
-data/articles/               corpus (synthetic for now)
-tests/unit/                  no services needed
-tests/integration/           against the running stack, through Kong
-evals/                       golden and red-team sets, metrics, CI gate, Ragas script
-observability/               Prometheus config, Grafana datasource and dashboard
-loadtest/                    k6 script
-```
-
-## Corpus
-
-Articles are JSONL files in `data/articles/`. See [docs/ARTICLE_FORMAT.md](docs/ARTICLE_FORMAT.md) for the required fields.
-
-The current corpus is **synthetic and fictional** (`synthetic.jsonl`, 13 articles, plus `example.jsonl`), all CC0. It includes three `supersedes` pairs used by the stale-answer tests:
-
-| Newer article | Corrects |
-|---|---|
-| `acme-q3-2026-restatement` (revenue restated to 3.9 billion) | `example-acme-q3-2026` (4.2 billion) |
-| `northwind-helio-merger-called-off` | `northwind-helio-merger-announced` |
-| `veloria-rate-cut-nov-2026` (cut to 4.25%) | `veloria-rates-preview-nov-2026` (hold expected) |
-
-`orbis-airlines-fuel-hedging-explainer` has a paragraph longer than the chunk size, so it exercises the windowed chunking path.
-
-## Tests
-
-```bash
-pip install -r requirements-dev.txt
-make test               # unit tests: chunking, RRF, rerank, providers, router, breaker, pre/post processing, cache, services
-make test-integration   # after `make up && make ingest`: auth, quotes, supersession, filters, cache, WebSocket, 429
-python scripts/validate_articles.py data/articles
-```
-
-## Research jobs, observability, load test
-
-```bash
-make research T="Northwind and Helio merger"   # async multi-agent research job, prints progress and the brief
-make observability                             # Prometheus :9090, Grafana :3000 (dashboard "articles-chatbot")
-make loadtest                                  # k6 through the gateway, about 80 s
-```
-
-`POST /v1/research {"topic": "..."}` returns a job id at once; `GET /v1/research/{id}` shows progress (planned, researched, reviewed, written) and the final brief with renumbered sources and the critic's notes. `POST /v1/feedback {"request_id": "...", "rating": 1}` sends a rating to Kafka. See [docs/SCALING.md](docs/SCALING.md) for metrics, trace events, the load-test numbers and how each component scales.
+The project doc's architecture diagram did not come through, so the 11 components were inferred from its text; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the table and the reasoning.
 
 ## Evaluation
 
@@ -151,7 +121,39 @@ make eval-baseline      # accept the current scores as the new baseline
 make eval-ragas JUDGE=ollama:qwen2.5:7b   # LLM-judged faithfulness and context relevance (optional)
 ```
 
-`make eval` is also the CI gate: it fails the build when a metric in `evals/thresholds.json` drops, for example a stale article cited, a quote that is not verbatim in the stored article, an attack that is not blocked, or a benign question that is. Details, metric definitions and what the first runs caught: [docs/EVALUATION.md](docs/EVALUATION.md).
+`make eval` is also the CI gate: it fails the build when a metric in `evals/thresholds.json` drops, for example a stale article cited, a quote that is not verbatim in the stored article, an attack that is not blocked, or a benign question that is.
+
+## Operations
+
+```bash
+make observability      # Prometheus :9090, Grafana :3000 (dashboard "articles-chatbot")
+make loadtest           # k6 through the gateway, about 80 s
+```
+
+Metrics on `/metrics/` (API and retrieval), one trace event per request on the Kafka `traces` topic, feedback on `feedback`, JSON logs, and a request id through every hop. Load-test numbers and scaling notes: [docs/SCALING.md](docs/SCALING.md).
+
+## Corpus
+
+Articles are JSONL files in `data/articles/` ([format](docs/ARTICLE_FORMAT.md)). The current corpus is **synthetic and fictional** (15 articles, CC0), with three `supersedes` pairs for the stale-answer tests and one article with a planted prompt injection for the red-team set:
+
+| Newer article | Corrects |
+|---|---|
+| `acme-q3-2026-restatement` (revenue restated to 3.9 billion) | `example-acme-q3-2026` (4.2 billion) |
+| `northwind-helio-merger-called-off` | `northwind-helio-merger-announced` |
+| `veloria-rate-cut-nov-2026` (cut to 4.25%) | `veloria-rates-preview-nov-2026` (hold expected) |
+
+To use real articles (convert a CSV/JSON export, mark corrections, re-ingest, re-point the golden set): [docs/CORPUS.md](docs/CORPUS.md).
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+make test               # unit tests, no services needed
+make test-integration   # after `make up && make ingest`: through Kong, end to end
+python scripts/validate_articles.py data/articles
+```
+
+CI runs the unit tests, then the full stack with the integration tests and the eval gate.
 
 ## Configuration
 
@@ -171,15 +173,48 @@ make eval-ragas JUDGE=ollama:qwen2.5:7b   # LLM-judged faithfulness and context 
 
 The Anthropic adapter uses the official SDK with server-side refusal fallbacks on (`fallbacks="default"`), so a policy decline is retried by the API on a fallback model within the same call. Remove `fallbacks` in `services/api/api/llm/anthropic_llm.py` to turn that off.
 
+## Ports
+
+| Port | What | Exposed |
+|---|---|---|
+| 8000 | Kong proxy, the only public entry point | all interfaces |
+| 8001 | Kong admin API | localhost |
+| 8080 | API service directly (bypasses gateway) | localhost |
+| 8081 | Retrieval service directly (`POST /v1/search`) | localhost |
+| 9200 | OpenSearch | localhost |
+| 6333 | Qdrant (dashboard at `/dashboard`) | localhost |
+| 19092 | Redpanda Kafka API | localhost |
+| 6379 | Redis (answer cache, research jobs) | localhost |
+| 9090 / 3000 | Prometheus / Grafana (`observability` profile) | localhost |
+
+## Repository layout
+
+```
+gateway/kong.yml             Kong declarative config: routes, key-auth, rate limits
+services/api/                public API: /v1/ask, /v1/ws/ask, /v1/research, /v1/feedback; pipeline stages, providers,
+                             research workflow and worker (same image)
+services/retrieval/          POST /v1/search: BM25 + vectors, RRF, rerank
+services/ingestion/          producer (JSONL -> Kafka) and worker (Kafka -> stores)
+shared/                      article schema, corpus loader, chunking, embedder, store clients
+data/articles/               corpus (synthetic and fictional)
+tests/unit/                  no services needed
+tests/integration/           against the running stack, through Kong
+evals/                       golden and red-team sets, metrics, CI gate, Ragas script
+observability/               Prometheus config, Grafana datasource and dashboard
+loadtest/                    k6 script
+scripts/                     dev.ps1 (Windows), corpus validator and converter, research client
+docs/                        architecture, evaluation, scaling, corpus, walkthrough
+```
+
 ## What has to be fetched on your machine
 
 The build workspace for this repo has an allowlisted network, so these were not (or cannot be) fetched there:
 
 - **Docker images and Python packages** are pulled by `make up` from Docker Hub and PyPI: `kong:3.9`, `opensearchproject/opensearch:2.19.1`, `qdrant/qdrant:v1.13.4`, `redpandadata/redpanda:v24.2.7`, `redis:7-alpine`, `python:3.11-slim`, and for the optional profiles `prom/prometheus:v3.2.1`, `grafana/grafana:11.5.2`, `grafana/k6:0.57.0`.
-- **Ollama models** you already have: `qwen2.5:7b`, `llama3.2`, `nomic-embed-text`. The Ollama adapters were tested against a fake Ollama API only, not a real one.
-- **An Anthropic API key** for the big model, in `.env`. Without it the router skips the big model.
+- **Ollama models**: `qwen2.5:7b`, `llama3.2`, `nomic-embed-text`. The Ollama adapters were tested against a fake Ollama API only, not a real one.
+- **An Anthropic API key** for the big model, in `.env`. Without it the router skips the big model. The request shape was checked against the official SDK with a mock transport, not against the live API.
 - **Optional Hugging Face models**, only for `sentence-transformers:` / `cross-encoder:` settings. Not tested in the build workspace.
-- **The real article corpus** (phase 5), following [docs/ARTICLE_FORMAT.md](docs/ARTICLE_FORMAT.md). Only redistributable text belongs in this public repo.
+- **Your real article corpus**, following [docs/CORPUS.md](docs/CORPUS.md). Only redistributable text belongs in this public repo.
 
 ## Phases
 
@@ -190,7 +225,7 @@ The build workspace for this repo has an allowlisted network, so these were not 
 | 2 | Small/big model, routing, fallback, circuit breaker, cache, pre/post processing, WebSocket | done |
 | 3 | Evaluation: golden set, Ragas, citation check, CI gate, red-team set | done |
 | 4 | Async research jobs, multi-agent, observability, load test, scaling notes | done |
-| 5 | Docs polish, interview Q&A, real article corpus | |
+| 5 | Docs polish, interview Q&A, walkthrough, corpus guide | done (the real corpus is yours to add) |
 
 ## Design decisions
 
@@ -198,7 +233,6 @@ The build workspace for this repo has an allowlisted network, so these were not 
 - Small local model via Ollama, big hosted model via API key, plus a mock LLM so tests and CI need no keys.
 - Kong in DB-less mode: the whole gateway config is one reviewable file.
 - OpenSearch for BM25, Qdrant for vectors, fused with RRF, then reranked.
-- Redpanda as the Kafka-compatible broker.
+- Redpanda as the Kafka-compatible broker for ingestion, research jobs, feedback and traces.
+- Deterministic metrics gate CI; LLM judges run on demand.
 - Python 3.11+, FastAPI, Docker Compose.
-
-More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
