@@ -30,6 +30,16 @@ async def wait_for_stores(os_store: OpenSearchStore, qd_store: QdrantStore, atte
     raise RuntimeError("stores not reachable")
 
 
+async def bump_corpus_version(redis) -> None:
+    """Every cached answer is keyed by this version, so new or corrected articles invalidate the cache."""
+    if redis is None:
+        return
+    try:
+        await redis.incr("corpus:version")
+    except Exception as e:  # noqa: BLE001 - the cache is an optimisation, never block ingestion on it
+        log.warning("could not bump corpus version: %r", e)
+
+
 async def run() -> None:
     embedder = get_embedder()
     os_store = OpenSearchStore(config.OPENSEARCH_URL, config.INDEX_NAME)
@@ -46,6 +56,11 @@ async def run() -> None:
         enable_auto_commit=False,
         auto_offset_reset="earliest",
     )
+    redis = None
+    if config.REDIS_URL:
+        import redis.asyncio as aioredis
+
+        redis = aioredis.from_url(config.REDIS_URL, socket_timeout=1.0)
     dlq = AIOKafkaProducer(bootstrap_servers=config.KAFKA_BOOTSTRAP, acks="all")
     await consumer.start()
     await dlq.start()
@@ -78,6 +93,7 @@ async def run() -> None:
                                          "chunks": len(prepared.chunks)}))
             if batches:
                 await consumer.commit()
+                await bump_corpus_version(redis)
     finally:
         await consumer.stop()
         await dlq.stop()

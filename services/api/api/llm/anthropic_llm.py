@@ -1,0 +1,84 @@
+"""Big hosted model through the official Anthropic SDK.
+
+Default model ``claude-opus-5-5``. The API key is read from the env var named by
+``BIG_LLM_API_KEY_ENV`` (default ``ANTHROPIC_API_KEY``); without it the provider reports
+itself unavailable and the router skips it. Server-side refusal fallbacks are on
+(``fallbacks="default"``), so a policy decline is retried by the API on a fallback model
+inside the same call; a decline that survives the chain raises ProviderRefused.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import AsyncIterator
+from typing import Any
+
+from api.llm.base import SYSTEM_PROMPT, Generation, ProviderRefused, ProviderUnavailable, Source, build_prompt
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+class AnthropicLLM:
+    def __init__(self, model: str, api_key_env: str = "ANTHROPIC_API_KEY", effort: str = "low",
+                 max_tokens: int = 2048, timeout_s: float = 60.0, client: Any = None):
+        self.model = model
+        self.name = f"anthropic:{model}"
+        self.effort = effort
+        self.max_tokens = max_tokens
+        self._key = os.getenv(api_key_env)
+        self._client = client
+        if self._client is None and self._key:
+            import anthropic
+
+            self._client = anthropic.AsyncAnthropic(api_key=self._key, timeout=timeout_s, max_retries=1)
+
+    def available(self) -> bool:
+        return self._client is not None
+
+    def _params(self, question: str, sources: list[Source]) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "system": SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": build_prompt(question, sources)}],
+            # Q&A over a handful of sources does not need deep thinking; tune per route if eval says so.
+            "output_config": {"effort": self.effort},
+            "betas": [FALLBACK_BETA],
+            "fallbacks": "default",
+        }
+
+    async def generate(self, question: str, sources: list[Source]) -> Generation:
+        if not self.available():
+            raise ProviderUnavailable(f"{self.name}: no API key configured")
+        import anthropic
+
+        try:
+            msg = await self._client.beta.messages.create(**self._params(question, sources))
+        except anthropic.APIStatusError as e:
+            raise ProviderUnavailable(f"{self.name}: HTTP {e.status_code}") from e
+        except anthropic.APIConnectionError as e:
+            raise ProviderUnavailable(f"{self.name}: connection error") from e
+        if msg.stop_reason == "refusal":
+            raise ProviderRefused(f"{self.name}: refused")
+        text = "".join(b.text for b in msg.content if b.type == "text").strip()
+        return Generation(
+            text=text,
+            model=f"anthropic:{msg.model}",
+            usage={"prompt_tokens": msg.usage.input_tokens, "completion_tokens": msg.usage.output_tokens},
+        )
+
+    async def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]:
+        if not self.available():
+            raise ProviderUnavailable(f"{self.name}: no API key configured")
+        import anthropic
+
+        try:
+            async with self._client.beta.messages.stream(**self._params(question, sources)) as s:
+                async for text in s.text_stream:
+                    yield text
+                final = await s.get_final_message()
+        except anthropic.APIStatusError as e:
+            raise ProviderUnavailable(f"{self.name}: HTTP {e.status_code}") from e
+        except anthropic.APIConnectionError as e:
+            raise ProviderUnavailable(f"{self.name}: connection error") from e
+        if final.stop_reason == "refusal":
+            raise ProviderRefused(f"{self.name}: refused")

@@ -1,4 +1,4 @@
-.PHONY: up down reset ingest ask test test-integration validate logs gateway-reload
+.PHONY: up down reset ingest ask status test test-integration validate logs gateway-reload
 
 up:            ## build and start the stack
 	docker compose up -d --build --wait
@@ -15,6 +15,9 @@ ingest:        ## validate data/articles and publish it to Kafka
 ask:           ## make ask Q="What was Acme third-quarter revenue?"
 	@curl -s localhost:8000/v1/ask -H 'apikey: demo-key' -H 'content-type: application/json' \
 	  -d "$$(python3 -c 'import json,sys; print(json.dumps({"question": sys.argv[1]}))' "$(Q)")" | python3 -m json.tool
+
+status:        ## model slots, circuit breakers, cache
+	@curl -s localhost:8000/v1/status -H 'apikey: demo-key' | python3 -m json.tool
 
 validate:
 	python3 scripts/validate_articles.py data/articles

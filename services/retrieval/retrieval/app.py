@@ -101,7 +101,7 @@ def build_app(deps: Deps | None = None) -> FastAPI:
         filters = req.filters.model_dump(mode="json", exclude_none=True)
         t: dict[str, float] = {}
         t0 = time.perf_counter()
-        vector = d.embedder.embed([req.query])[0]
+        vector = (await asyncio.to_thread(d.embedder.embed, [req.query], "query"))[0]
         t["embed"] = _ms(t0)
 
         t0 = time.perf_counter()

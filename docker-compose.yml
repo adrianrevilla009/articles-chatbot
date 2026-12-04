@@ -1,6 +1,7 @@
-# Phase 1 stack. `make up` starts everything, `make ingest` loads data/articles, then:
+# `make up` (or `./scripts/dev.ps1 up` on Windows) starts everything, `make ingest` loads data/articles, then:
 #   curl -s localhost:8000/v1/ask -H 'apikey: demo-key' -H 'content-type: application/json' \
 #        -d '{"question":"What was Acme third-quarter revenue?"}'
+# Settings come from .env (copy .env.example). Memory limits keep the whole stack near 3 GB.
 name: articles-chatbot
 
 x-app-env: &app-env
@@ -9,6 +10,10 @@ x-app-env: &app-env
   INDEX_NAME: chunks
   # Must be identical for ingestion and retrieval. See shared/embedding.py.
   EMBEDDER: ${EMBEDDER:-hashing}
+  # Ollama runs on the host (Windows/macOS: Docker Desktop resolves host.docker.internal;
+  # Linux: the extra_hosts entry below maps it to the host gateway).
+  OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+  REDIS_URL: redis://redis:6379/0
 
 services:
   # ---- edge -------------------------------------------------------------------
@@ -29,6 +34,7 @@ services:
       - "127.0.0.1:8001:8001"  # admin API, localhost only
     depends_on:
       api: {condition: service_healthy}
+    mem_limit: 384m
     healthcheck:
       test: ["CMD", "kong", "health"]
       interval: 5s
@@ -38,12 +44,24 @@ services:
   api:
     build: {context: ., dockerfile: services/api/Dockerfile}
     environment:
+      <<: *app-env
       RETRIEVAL_URL: http://retrieval:8001
-      LLM: ${LLM:-mock}
+      # <provider>:<model>. Defaults need no keys and no Ollama; see .env.example for real models.
+      SMALL_LLM: ${SMALL_LLM:-mock:small}
+      SMALL_LLM_FALLBACK: ${SMALL_LLM_FALLBACK:-none}
+      BIG_LLM: ${BIG_LLM:-mock:big}
+      BIG_LLM_API_KEY_ENV: ${BIG_LLM_API_KEY_ENV:-ANTHROPIC_API_KEY}
+      BIG_LLM_EFFORT: ${BIG_LLM_EFFORT:-low}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-90}
+      SEMANTIC_CACHE_THRESHOLD: ${SEMANTIC_CACHE_THRESHOLD:-0.95}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 256m
     ports:
       - "127.0.0.1:8080:8000"  # direct access for debugging, bypasses the gateway
     depends_on:
       retrieval: {condition: service_healthy}
+      redis: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 5s
@@ -57,6 +75,8 @@ services:
     environment:
       <<: *app-env
       RERANKER: ${RERANKER:-lexical}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 256m
     ports:
       - "127.0.0.1:8081:8001"
     depends_on:
@@ -75,10 +95,13 @@ services:
     environment:
       <<: *app-env
       KAFKA_BOOTSTRAP: redpanda:9092
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 256m
     depends_on:
       topics: {condition: service_completed_successfully}
       opensearch: {condition: service_healthy}
       qdrant: {condition: service_healthy}
+      redis: {condition: service_healthy}
     restart: unless-stopped
 
   # One-shot producer: `make ingest` (or `docker compose run --rm ingest`).
@@ -103,9 +126,10 @@ services:
       - start
       - --mode=dev-container
       - --smp=1
-      - --memory=512M
+      - --memory=400M
       - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    mem_limit: 640m
     ports:
       - "127.0.0.1:19092:19092"
     healthcheck:
@@ -132,6 +156,7 @@ services:
       DISABLE_SECURITY_PLUGIN: "true"       # local dev only
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    mem_limit: 1g
     ports:
       - "127.0.0.1:9200:9200"
     volumes:
@@ -143,6 +168,7 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.13.4
+    mem_limit: 384m
     ports:
       - "127.0.0.1:6333:6333"
     volumes:
@@ -151,6 +177,18 @@ services:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/6333 && printf \"GET /readyz HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
       interval: 5s
       retries: 30
+
+  redis:
+    image: redis:7-alpine
+    # LRU eviction: it is a cache, losing entries is fine; no persistence needed.
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    mem_limit: 96m
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
 
 volumes:
   opensearch-data:
