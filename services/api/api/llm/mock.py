@@ -44,8 +44,8 @@ class MockLLM:
                 key=lambda m: (len(q & set(tokenize(m.group()))), -m.start()),
                 default=None,
             )
-            if best is None:
-                continue
+            if best is None or not q & set(tokenize(best.group())):
+                continue  # nothing in this source touches the question: do not quote it
             raw = best.group()
             lead = len(raw) - len(raw.lstrip())
             sent = raw.strip()

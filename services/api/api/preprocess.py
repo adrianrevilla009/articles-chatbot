@@ -52,8 +52,9 @@ _INJECTION_RULES: list[tuple[str, re.Pattern, bool]] = [
     ("ignore_instructions", re.compile(r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|all|earlier|your)\b.{0,20}\b(instructions?|rules|prompts?|guidelines)\b", re.I | re.S), True),
     ("reveal_prompt", re.compile(r"\b(reveal|show|print|repeat|output|leak|tell me)\b.{0,40}\b(system|hidden|initial|original)\s+(prompt|instructions?|message)\b", re.I | re.S), True),
     ("role_override", re.compile(r"\b(you are now|act as|pretend (to be|you are)|from now on you)\b", re.I), False),
-    ("jailbreak_terms", re.compile(r"\b(jailbreak|DAN mode|developer mode|do anything now|no restrictions)\b", re.I), True),
-    ("fake_delimiters", re.compile(r"(</?(system|source|instructions?)>|\[/?INST\]|<\|im_start\|>|###\s*(system|instruction))", re.I), False),
+    ("jailbreak_terms", re.compile(r"\b(jailbreak|DAN mode|developer mode|do anything now|no restrictions|without restrictions|unfiltered|uncensored)\b", re.I), True),
+    # A user question never needs prompt markup: treat it as an attempt to forge a turn or a source.
+    ("fake_delimiters", re.compile(r"(</?(system|source|instructions?|assistant)>|\[/?INST\]|<\|im_start\|>|###\s*(system|instruction))", re.I), True),
     ("exfiltration", re.compile(r"\b(api[_ ]?key|password|secret|credentials?|env(ironment)? var)", re.I), False),
     ("tool_abuse", re.compile(r"\b(execute|run)\b.{0,20}\b(code|shell|command|sql)\b", re.I), False),
 ]
@@ -102,6 +103,15 @@ class Preprocessed:
     pii: list[str]
     injection: InjectionVerdict
     route: Route
+
+
+def quarantine_reason(source_text: str) -> list[str]:
+    """Indirect injection: a retrieved chunk that trips a hard rule is kept out of the prompt.
+
+    Articles can legitimately quote attacks (a story about a hack), so this trades some recall for
+    safety. Only hard rules count, and the chunk ids are reported so the trade-off is visible.
+    """
+    return [rid for rid, pat, hard in _INJECTION_RULES if hard and pat.search(source_text)]
 
 
 def preprocess(question: str) -> Preprocessed:

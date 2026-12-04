@@ -27,5 +27,13 @@ jobs:
       - run: make up
       - run: make ingest
       - run: make test-integration
+      - name: Evaluation gate (golden + red-team sets)
+        run: python -m evals.run_eval
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: evals/report.json
+          if-no-files-found: ignore
       - if: failure()
         run: docker compose logs --tail=200

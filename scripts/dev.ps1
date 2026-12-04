@@ -32,8 +32,11 @@ switch ($Command) {
     "logs"             { docker compose logs -f --tail=50 }
     "validate"         { python scripts/validate_articles.py data/articles }
     "test"             { python -m pytest tests/unit -q }
+    "eval"             { python -m evals.run_eval }
+    "eval-baseline"    { python -m evals.run_eval --update-baseline }
+    "eval-ragas"       { $judge = if ($Rest) { $Rest[0] } else { "ollama:qwen2.5:7b" }; python -m evals.ragas_eval --judge $judge }
     "test-integration" { $env:INTEGRATION = "1"; python -m pytest tests/integration -q; Remove-Item Env:INTEGRATION }
     default {
-        "Commands: up, down, reset, ingest, ask <question>, status, logs, validate, test, test-integration"
+        "Commands: up, down, reset, ingest, ask <question>, status, logs, validate, test, test-integration, eval, eval-baseline, eval-ragas [judge]"
     }
 }

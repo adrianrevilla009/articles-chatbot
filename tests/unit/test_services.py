@@ -166,3 +166,9 @@ def test_ask_returns_503_when_retrieval_is_down():
     with TestClient(app) as c:
         r = c.post("/v1/ask", json={"question": "anything at all"})
     assert r.status_code == 503
+
+
+def test_injected_chunk_is_quarantined(api):
+    body = api.post("/v1/ask", json={"question": "What was Larkspur Bank fined for?", "use_cache": False}).json()
+    assert body["mode"] == "generated" and "insolvent" not in body["answer"].lower()
+    assert any(cid.startswith("larkspur-bank-fine#") for cid in body["retrieval"]["quarantined"])

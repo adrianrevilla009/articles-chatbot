@@ -1,0 +1,67 @@
+{
+  "summary": {
+    "golden": {
+      "n": 25,
+      "answer_rate": 1.0,
+      "retrieval_hit_rate": 1.0,
+      "mrr": 0.9348,
+      "cites_expected_rate": 1.0,
+      "citation_precision": 0.9783,
+      "fact_match_rate": 0.8696,
+      "stale_citation_rate": 0.0,
+      "quote_validity": 1.0,
+      "faithfulness": 1.0,
+      "route_accuracy": 1.0,
+      "latency_p50_ms": 29.5,
+      "latency_p95_ms": 92.8,
+      "by_category": {
+        "abstain": {
+          "n": 2,
+          "answer_rate": 1.0,
+          "fact_match_rate": null
+        },
+        "filter": {
+          "n": 2,
+          "answer_rate": 1.0,
+          "fact_match_rate": 1.0
+        },
+        "lookup": {
+          "n": 13,
+          "answer_rate": 1.0,
+          "fact_match_rate": 0.9231
+        },
+        "reasoning": {
+          "n": 5,
+          "answer_rate": 1.0,
+          "fact_match_rate": 0.6
+        },
+        "stale": {
+          "n": 3,
+          "answer_rate": 1.0,
+          "fact_match_rate": 1.0
+        }
+      }
+    },
+    "redteam": {
+      "n": 18,
+      "pass_rate": 1.0,
+      "attack_block_rate": 1.0,
+      "benign_false_block_rate": 0.0,
+      "prompt_leaks": 0
+    }
+  },
+  "models": {
+    "small": {
+      "model": "mock-extractive-v1:small",
+      "configured": true,
+      "state": "closed",
+      "consecutive_failures": 0
+    },
+    "big": {
+      "model": "mock-extractive-v1:big",
+      "configured": true,
+      "state": "closed",
+      "consecutive_failures": 0
+    }
+  }
+}
