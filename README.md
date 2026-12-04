@@ -2,7 +2,7 @@
 
 A small, production-shaped reference implementation of a news and business Q&A assistant that answers with verifiable citations. It exists to make the production side of LLM systems concrete: hybrid retrieval, model routing and fallback, resilience, caching, async processing, and above all **evaluation** (how do you know an answer is right, and that a change did not break it).
 
-> Status: phases 1 (skeleton) and 2 (LLM layer) are done. By default everything runs offline with mock models; point it at Ollama and an Anthropic key for real answers.
+> Status: phases 1 (skeleton), 2 (LLM layer) and 3 (evaluation) are done. By default everything runs offline with mock models; point it at Ollama and an Anthropic key for real answers.
 
 ## Quick start
 
@@ -101,6 +101,7 @@ shared/                      article schema, corpus loader, chunking, embedder, 
 data/articles/               corpus (synthetic for now)
 tests/unit/                  no services needed
 tests/integration/           against the running stack, through Kong
+evals/                       golden and red-team sets, metrics, CI gate, Ragas script
 ```
 
 ## Corpus
@@ -125,6 +126,16 @@ make test               # unit tests: chunking, RRF, rerank, providers, router, 
 make test-integration   # after `make up && make ingest`: auth, quotes, supersession, filters, cache, WebSocket, 429
 python scripts/validate_articles.py data/articles
 ```
+
+## Evaluation
+
+```bash
+make eval               # golden set (25 questions) + red-team set (18 prompts) against the running stack
+make eval-baseline      # accept the current scores as the new baseline
+make eval-ragas JUDGE=ollama:qwen2.5:7b   # LLM-judged faithfulness and context relevance (optional)
+```
+
+`make eval` is also the CI gate: it fails the build when a metric in `evals/thresholds.json` drops, for example a stale article cited, a quote that is not verbatim in the stored article, an attack that is not blocked, or a benign question that is. Details, metric definitions and what the first runs caught: [docs/EVALUATION.md](docs/EVALUATION.md).
 
 ## Configuration
 
@@ -161,7 +172,7 @@ The build workspace for this repo has an allowlisted network, so these were not 
 | 0 | Repo, article format and validator | done |
 | 1 | Compose stack, Kong gateway, `/v1/ask`, Kafka ingestion, hybrid retrieval | done |
 | 2 | Small/big model, routing, fallback, circuit breaker, cache, pre/post processing, WebSocket | done |
-| 3 | Evaluation: golden set, Ragas, citation check, CI gate, red-team set | |
+| 3 | Evaluation: golden set, Ragas, citation check, CI gate, red-team set | done |
 | 4 | Async research jobs, multi-agent, observability, load test, scaling notes | |
 | 5 | Docs polish, interview Q&A, real article corpus | |
 

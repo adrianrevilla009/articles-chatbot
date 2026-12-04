@@ -22,7 +22,7 @@ import httpx
 from api.cache import AnswerCache
 from api.llm.base import Generation, Source
 from api.postprocess import check_answer
-from api.preprocess import preprocess
+from api.preprocess import preprocess, quarantine_reason
 from api.router import AllModelsFailed, ModelRouter
 
 Emit = Callable[[dict], Awaitable[None]]
@@ -50,6 +50,8 @@ class AskInput:
     k: int
     filters: dict[str, Any]
     request_id: str
+    use_cache: bool = True
+    include_contexts: bool = False
 
 
 async def _noop(_: dict) -> None:
@@ -91,7 +93,7 @@ class AskPipeline:
         t0 = clock()
         vec = (await asyncio.to_thread(self.embedder.embed, [pre.question], "query"))[0]
         version = await self.cache.corpus_version()
-        hit = await self.cache.get(pre.question, vec, version, inp.k, inp.filters)
+        hit = await self.cache.get(pre.question, vec, version, inp.k, inp.filters) if inp.use_cache else None
         t["cache"] = _ms(t0)
         await emit({"type": "stage", "stage": "cache", "hit": hit[0] if hit else None})
         if hit:
@@ -104,9 +106,16 @@ class AskPipeline:
         t["retrieve"] = _ms(t0)
         hits = found["hits"]
         await emit({"type": "stage", "stage": "retrieve", "hits": len(hits)})
+        quarantined = {h["chunk_id"]: r for h in hits if (r := quarantine_reason(h["text"]))}
+        hits = [h for h in hits if h["chunk_id"] not in quarantined]
         sources = [_source(i, h) for i, h in enumerate(hits, 1)]
+        retrieval_info = _retrieval_info(found, hits)
+        if quarantined:
+            retrieval_info["quarantined"] = quarantined
         base = {"request_id": inp.request_id, "cache": "miss", "preprocess": pre_info,
-                "retrieval": _retrieval_info(found), "timings_ms": t}
+                "retrieval": retrieval_info, "timings_ms": t}
+        if inp.include_contexts:
+            base["contexts"] = [{"n": s.n, "chunk_id": s.chunk_id, "text": s.text} for s in sources]
 
         if not hits:
             return {**base, "mode": "no_sources", "answer": NO_SOURCES_TEXT, "citations": [], "quotes": [],
@@ -155,8 +164,10 @@ class AskPipeline:
             "attempts": attempts,
             "postprocess": check.summary(),
         }
-        await self.cache.put(pre.question, vec, version, inp.k, inp.filters,
-                             {k: v for k, v in out.items() if k not in ("request_id", "timings_ms", "cache", "preprocess")})
+        if inp.use_cache:
+            await self.cache.put(pre.question, vec, version, inp.k, inp.filters,
+                                 {k: v for k, v in out.items()
+                                  if k not in ("request_id", "timings_ms", "cache", "preprocess")})
         return out
 
     async def _stream(self, question: str, sources: list[Source], route: str, attempts: list[dict],
@@ -187,12 +198,12 @@ def _citation(i: int, h: dict) -> dict:
             "snippet": h["text"][:280]}
 
 
-def _retrieval_info(found: dict) -> dict:
+def _retrieval_info(found: dict, hits: list[dict]) -> dict:
     return {
         "embedder": found["embedder"],
         "reranker": found["reranker"],
         "hits": [{"n": i, "chunk_id": h["chunk_id"], "rrf_score": h["rrf_score"], "rerank_score": h["rerank_score"],
-                  "ranks": h["ranks"]} for i, h in enumerate(found["hits"], 1)],
+                  "ranks": h["ranks"]} for i, h in enumerate(hits, 1)],
         "timings_ms": found["timings_ms"],
     }
 

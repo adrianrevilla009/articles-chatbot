@@ -39,6 +39,8 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=2000)
     k: int = Field(default=5, ge=1, le=20)
     filters: Filters = Field(default_factory=Filters)
+    use_cache: bool = Field(default=True, description="false skips cache lookup and store (evaluation runs)")
+    include_contexts: bool = Field(default=False, description="return the full source texts given to the model")
 
 
 class Citation(BaseModel):
@@ -75,6 +77,7 @@ class AskResponse(BaseModel):
     degraded_reason: str | None = None
     rejected_answer: str | None = None
     retrieval: dict[str, Any]
+    contexts: list[dict[str, Any]] | None = None
     timings_ms: dict[str, float]
 
 
@@ -147,7 +150,8 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
     async def ask(req: AskRequest, request: Request) -> dict:
         # Kong's correlation-id plugin sets this header; fall back for direct calls.
         rid = request.headers.get("x-request-id") or str(uuid.uuid4())
-        inp = AskInput(req.question, req.k, req.filters.model_dump(mode="json", exclude_none=True), rid)
+        inp = AskInput(req.question, req.k, req.filters.model_dump(mode="json", exclude_none=True), rid,
+                       req.use_cache, req.include_contexts)
         return await app.state.pipeline.run(inp)
 
     @app.websocket("/v1/ws/ask")
@@ -165,7 +169,8 @@ def build_app(router: ModelRouter | None = None, retrieval: httpx.AsyncClient | 
                 except ValidationError as e:
                     await ws.send_json({"type": "error", "error": "invalid_request", "detail": e.errors()[:3]})
                     continue
-                inp = AskInput(req.question, req.k, req.filters.model_dump(mode="json", exclude_none=True), rid)
+                inp = AskInput(req.question, req.k, req.filters.model_dump(mode="json", exclude_none=True), rid,
+                       req.use_cache, req.include_contexts)
                 try:
                     out = await app.state.pipeline.run(inp, emit, stream_tokens=True)
                     final = AskResponse.model_validate(out).model_dump(mode="json", exclude_none=True)
