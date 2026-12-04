@@ -12,12 +12,17 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from prometheus_client import Histogram, make_asgi_app
 from pydantic import BaseModel, Field
 
 from retrieval.fusion import RRF_K, rrf
 from retrieval.rerank import Reranker, get_reranker
 from shared.embedding import Embedder, get_embedder
 from shared.stores import OpenSearchStore, QdrantStore
+
+
+SEARCH_STAGE_SECONDS = Histogram("search_stage_seconds", "Time per retrieval stage", ["stage"],
+                                 buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5))
 
 
 class Filters(BaseModel):
@@ -86,6 +91,7 @@ def build_app(deps: Deps | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="retrieval", version="0.1.0", lifespan=lifespan)
+    app.mount("/metrics", make_asgi_app())
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
@@ -122,6 +128,8 @@ def build_app(deps: Deps | None = None) -> FastAPI:
         ranked = d.reranker.rerank(req.query, fused)[: req.k]
         t["rerank"] = _ms(t0)
 
+        for stage, ms in t.items():
+            SEARCH_STAGE_SECONDS.labels(stage).observe(ms / 1000)
         sup = await d.os.superseded_by(sorted({h["article_id"] for h in ranked}))
         hits = [Hit(**h, superseded_by=sup.get(h["article_id"], [])) for h in ranked]
         return SearchResponse(hits=hits, embedder=d.embedder.name, reranker=d.reranker.name, timings_ms=t)

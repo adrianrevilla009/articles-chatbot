@@ -115,7 +115,8 @@ class AskPipeline:
         base = {"request_id": inp.request_id, "cache": "miss", "preprocess": pre_info,
                 "retrieval": retrieval_info, "timings_ms": t}
         if inp.include_contexts:
-            base["contexts"] = [{"n": s.n, "chunk_id": s.chunk_id, "text": s.text} for s in sources]
+            base["contexts"] = [{"n": s.n, "chunk_id": s.chunk_id, "text": s.text, "char_start": s.char_start}
+                                for s in sources]
 
         if not hits:
             return {**base, "mode": "no_sources", "answer": NO_SOURCES_TEXT, "citations": [], "quotes": [],

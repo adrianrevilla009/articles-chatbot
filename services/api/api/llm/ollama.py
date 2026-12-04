@@ -27,19 +27,25 @@ class OllamaLLM:
         return True
 
     def _body(self, question: str, sources: list[Source], stream: bool) -> dict:
+        return self._chat(SYSTEM_PROMPT, build_prompt(question, sources), stream)
+
+    def _chat(self, system: str, user: str, stream: bool) -> dict:
         return {
             "model": self.model,
             "stream": stream,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_prompt(question, sources)},
-            ],
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "options": {"temperature": 0, "num_ctx": self.num_ctx},
         }
 
     async def generate(self, question: str, sources: list[Source]) -> Generation:
+        return await self._post(self._body(question, sources, stream=False))
+
+    async def complete(self, system: str, user: str) -> Generation:
+        return await self._post(self._chat(system, user, stream=False))
+
+    async def _post(self, body: dict) -> Generation:
         try:
-            r = await self.http.post("/api/chat", json=self._body(question, sources, stream=False))
+            r = await self.http.post("/api/chat", json=body)
             r.raise_for_status()
         except httpx.HTTPError as e:
             raise ProviderUnavailable(f"{self.name}: {e!r}") from e

@@ -60,6 +60,12 @@ class MockLLM:
             usage={"prompt_tokens": len(prompt.split()), "completion_tokens": len(text.split())},
         )
 
+    async def complete(self, system: str, user: str) -> Generation:
+        """The mock cannot plan or write freely: an empty text tells agents to use their heuristic."""
+        if self.fail:
+            raise ProviderUnavailable(f"{self.name} configured to fail")
+        return Generation(text="", model=self.name)
+
     async def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]:
         gen = await self.generate(question, sources)
         for word in re.findall(r"\S+\s*", gen.text):

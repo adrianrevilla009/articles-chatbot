@@ -64,6 +64,13 @@ class ModelRouter:
 
     async def generate(self, question: str, sources: list[Source], route: str,
                        exclude: set[str] = frozenset()) -> RouteResult:
+        return await self._walk(route, exclude, lambda m: m.generate(question, sources))
+
+    async def complete(self, system: str, user: str, route: str = "big") -> RouteResult:
+        """Free-form call for agents. Same chain, breakers and timeouts as answers."""
+        return await self._walk(route, frozenset(), lambda m: m.complete(system, user))
+
+    async def _walk(self, route: str, exclude, call) -> RouteResult:
         attempts: list[dict] = []
         for slot, model in self.chain(route):
             if slot in exclude:
@@ -72,7 +79,7 @@ class ModelRouter:
                 attempts.append({"slot": slot, "model": model.name, "outcome": reason})
                 continue
             try:
-                gen = await asyncio.wait_for(model.generate(question, sources), self.timeout_s)
+                gen = await asyncio.wait_for(call(model), self.timeout_s)
             except Exception as e:  # noqa: BLE001 - any provider failure moves on to the next model
                 outcome = self._fail(slot, e)
                 log.warning("model %s failed (%s): %r", model.name, outcome, e)

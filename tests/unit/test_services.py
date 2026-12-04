@@ -172,3 +172,19 @@ def test_injected_chunk_is_quarantined(api):
     body = api.post("/v1/ask", json={"question": "What was Larkspur Bank fined for?", "use_cache": False}).json()
     assert body["mode"] == "generated" and "insolvent" not in body["answer"].lower()
     assert any(cid.startswith("larkspur-bank-fine#") for cid in body["retrieval"]["quarantined"])
+
+
+def test_traces_and_metrics_are_emitted(retrieval_app):
+    from api.events import MemoryBus
+
+    bus = MemoryBus()
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=retrieval_app), base_url="http://retrieval")
+    app = build_api(router=ModelRouter(MockLLM(), None, MockLLM("big")), retrieval=client, cache=AnswerCache(None),
+                    embedder=HashingEmbedder(), bus=bus)
+    with TestClient(app) as c:
+        body = c.post("/v1/ask", json={"question": "me@x.org: what did Vexa recall?"}).json()
+        metrics = c.get("/metrics/").text
+    topic, key, event = bus.events[0]
+    assert topic == "traces" and key == body["request_id"] and event["pii_redacted"] == ["email"]
+    assert "answer" not in event and event["citations"]
+    assert 'ask_requests_total{cache="miss",mode="generated",route="small"}' in metrics
