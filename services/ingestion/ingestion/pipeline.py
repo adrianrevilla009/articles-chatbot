@@ -31,7 +31,7 @@ def prepare(raw: bytes, embedder: Embedder, max_chars: int, overlap: int) -> Pre
     if not chunks:
         raise InvalidArticle(f"{article.id}: body produced no chunks")
     # Embed title + chunk text: the title carries context a mid-article chunk lacks.
-    vectors = embedder.embed([f"{article.title}\n{c.text}" for c in chunks])
+    vectors = embedder.embed([f"{article.title}\n{c.text}" for c in chunks], "document")
     for c, v in zip(chunks, vectors):
         c.embedding = v
     return Prepared(article, chunks)

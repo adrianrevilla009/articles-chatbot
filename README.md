@@ -2,17 +2,39 @@
 
 A small, production-shaped reference implementation of a news and business Q&A assistant that answers with verifiable citations. It exists to make the production side of LLM systems concrete: hybrid retrieval, model routing and fallback, resilience, caching, async processing, and above all **evaluation** (how do you know an answer is right, and that a change did not break it).
 
-> Status: **phase 1 (skeleton) ready for review.** The stack runs end to end with a mock LLM and a synthetic corpus. Phase 2 (real models, routing, cache, pre/post processing) has not started.
+> Status: phases 1 (skeleton) and 2 (LLM layer) are done. By default everything runs offline with mock models; point it at Ollama and an Anthropic key for real answers.
 
 ## Quick start
 
-Needs Docker with Compose v2 (about 3 GB free RAM) and Python 3.11+ for the tests.
+Needs Docker with Compose v2 (the stack is capped at about 3 GB of RAM) and Python 3.11+ for the tests.
 
 ```bash
-make up        # build and start the 7 long-running containers, waits until healthy
+make up        # build and start the 8 long-running containers, waits until healthy
 make ingest    # validate data/articles/*.jsonl and publish it to Kafka; the worker indexes it
 make ask Q="What was Acme third-quarter revenue?"
+make status    # which models are configured, circuit breaker states, cache health
 ```
+
+On Windows (PowerShell, no `make` needed):
+
+```powershell
+./scripts/dev.ps1 up
+./scripts/dev.ps1 ingest
+./scripts/dev.ps1 ask "What was Acme third-quarter revenue?"
+```
+
+### Real models
+
+Copy `.env.example` to `.env`. It points the small model at Ollama on your machine (`qwen2.5:7b`, falling back to `llama3.2`) and the big model at Anthropic (`claude-opus-5-5`, used only when `ANTHROPIC_API_KEY` is set). Ollama keeps running on the host; containers reach it at `host.docker.internal:11434`. Then `make up` again. For real semantic search set `EMBEDDER=ollama:nomic-embed-text` and run `make reset && make up && make ingest`.
+
+**Windows with 14 GB RAM.** Docker Desktop's WSL 2 VM takes up to half the RAM by default. The stack needs about 3 GB, and `qwen2.5:7b` needs about 5 GB on top in Ollama (outside Docker). If memory is tight: close other apps, use `SMALL_LLM=ollama:llama3.2` (about 2.5 GB), and cap the VM in `%UserProfile%\.wslconfig`:
+
+```ini
+[wsl2]
+memory=5GB
+```
+
+then `wsl --shutdown` and restart Docker Desktop. Expect 20 to 60 seconds per answer from a 7B model on a laptop CPU; `LLM_TIMEOUT_S` in `.env` controls when the router gives up and falls back.
 
 Or with curl, through the gateway:
 
@@ -22,7 +44,24 @@ curl -s localhost:8000/v1/ask \
   -d '{"question": "Why did Northwind and Helio call off their merger?", "k": 5, "filters": {"section": "markets"}}'
 ```
 
-The response has the `answer`, the `citations` it used, every `quote` with `char_start`/`char_end` offsets into the cited article body, and a `retrieval` block with BM25 and vector ranks, RRF and rerank scores, and per-stage timings.
+The response has:
+
+- `mode`: `generated`, `abstained` (sources do not answer it), `no_sources`, or `degraded` (sources only, no summary, with `degraded_reason`)
+- `answer`, the `citations` it used, every `quote` with `char_start`/`char_end` offsets into the cited article body
+- `cache`: `miss`, `exact` or `semantic`
+- `preprocess`: PII types redacted, injection rules hit, route (`small`/`big`) and why
+- `attempts`: every model tried, in order, and its outcome (`ok`, `error`, `timeout`, `refused`, `circuit_open`, `not_configured`)
+- `postprocess`: the citation and faithfulness check (`passed`, `faithfulness`, unverified quotes, unsupported sentences)
+- `retrieval`: BM25 and vector ranks, RRF and rerank scores, per-stage timings
+
+Streaming over WebSocket (`?apikey=` because browsers cannot set headers on a WebSocket):
+
+```bash
+python -m websockets "ws://localhost:8000/v1/ws/ask?apikey=demo-key"
+> {"question": "Why did Northwind and Helio call off their merger?"}
+```
+
+You get `stage` events (preprocess, cache, retrieve, generate, postprocess), `token` events, then one `final` event with the same body as `/v1/ask`.
 
 | Port | What | Exposed |
 |---|---|---|
@@ -33,18 +72,20 @@ The response has the `answer`, the `citations` it used, every `quote` with `char
 | 9200 | OpenSearch | localhost |
 | 6333 | Qdrant (dashboard at `/dashboard`) | localhost |
 | 19092 | Redpanda Kafka API | localhost |
+| 6379 | Redis (answer cache) | localhost |
 
 `make reset` removes all indexes, vectors and topics.
 
 ## Architecture
 
 ```
-client -> [1] Kong (key, rate limit) -> [2] API (FastAPI)
-            -> [3] preprocess, [4] cache                       (phase 2)
+client -> [1] Kong (key, rate limit) -> [2] API (FastAPI, REST + WebSocket)
+            -> [3] preprocess: PII scrub, injection screen, small/big routing
+            -> [4] cache (Redis): exact, then semantic; a hit returns here
             -> [5] retrieval: [6] OpenSearch BM25 + [7] Qdrant vectors, RRF fusion, rerank
-            -> [8] LLM interface: mock now; small (Ollama) and big (hosted) in phase 2
-            -> [9] postprocess: citation check, faithfulness gate, degraded mode (phase 2)
-         [10] Redpanda (Kafka API) -> [11] ingestion worker -> OpenSearch + Qdrant
+            -> [8] LLM gateway: small (Ollama) / big (Anthropic) / mock, fallback chain, circuit breakers
+            -> [9] postprocess: citation + quote check, faithfulness gate, escalation, degraded mode
+         [10] Redpanda (Kafka API) -> [11] ingestion worker -> OpenSearch + Qdrant (+ cache invalidation)
 ```
 
 **How the 11 components were read.** The architecture diagram in the project doc did not come through, so the list was inferred from its text: the gateway, the API, preprocess, cache, the retrieval service, OpenSearch, Qdrant, the LLM gateway, postprocess, the Kafka-compatible broker, and the ingestion worker. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the table of what each does and what phase 1 builds, both flows, and the design decisions.
@@ -53,7 +94,7 @@ client -> [1] Kong (key, rate limit) -> [2] API (FastAPI)
 
 ```
 gateway/kong.yml             Kong declarative config: routes, key-auth, rate limits
-services/api/                public API: POST /v1/ask, LLM interface + mock
+services/api/                public API: /v1/ask, /v1/ws/ask; preprocess, cache, router, providers, postprocess
 services/retrieval/          POST /v1/search: BM25 + vectors, RRF, rerank
 services/ingestion/          producer (JSONL -> Kafka) and worker (Kafka -> stores)
 shared/                      article schema, corpus loader, chunking, embedder, store clients
@@ -80,8 +121,8 @@ The current corpus is **synthetic and fictional** (`synthetic.jsonl`, 13 article
 
 ```bash
 pip install -r requirements-dev.txt
-make test               # unit tests (chunk offsets, RRF, rerank, mock LLM, services against in-memory stores)
-make test-integration   # after `make up && make ingest`: auth, quotes, supersession, filters, 429
+make test               # unit tests: chunking, RRF, rerank, providers, router, breaker, pre/post processing, cache, services
+make test-integration   # after `make up && make ingest`: auth, quotes, supersession, filters, cache, WebSocket, 429
 python scripts/validate_articles.py data/articles
 ```
 
@@ -89,19 +130,28 @@ python scripts/validate_articles.py data/articles
 
 | Env var | Default | Notes |
 |---|---|---|
-| `EMBEDDER` | `hashing` | `sentence-transformers:<model>` for real embeddings; needs `INSTALL_ML=true`. Must match for ingestion and retrieval; `make reset` and re-ingest after changing it. |
+| `SMALL_LLM` | `mock:small` | `ollama:qwen2.5:7b`. Used for simple lookups. |
+| `SMALL_LLM_FALLBACK` | `none` | `ollama:llama3.2`. Tried when the small model fails. |
+| `BIG_LLM` | `mock:big` | `anthropic:claude-opus-5-5`. Used for reasoning questions and as the last fallback. Skipped when its key is missing. |
+| `BIG_LLM_API_KEY_ENV` | `ANTHROPIC_API_KEY` | name of the env var that holds the key |
+| `BIG_LLM_EFFORT` | `low` | Anthropic `output_config.effort` |
+| `LLM_TIMEOUT_S` | `90` | per model call; a timeout counts as a failure and moves to the next model |
+| `OLLAMA_URL` | `http://host.docker.internal:11434` | |
+| `EMBEDDER` | `hashing` | `ollama:nomic-embed-text` or `sentence-transformers:<model>` (needs `INSTALL_ML=true`). Must match for ingestion and retrieval; `make reset` and re-ingest after changing it. |
 | `RERANKER` | `lexical` | `cross-encoder:<model>`, needs `INSTALL_ML=true` |
 | `INSTALL_ML` | `false` | build arg: installs `sentence-transformers` into the retrieval and ingestion images |
-| `LLM` | `mock` | phase 1 ships only the mock |
+| `SEMANTIC_CACHE_THRESHOLD` | `0.95` | cosine similarity for a semantic cache hit |
 
-Example with real models: `INSTALL_ML=true EMBEDDER=sentence-transformers:all-MiniLM-L6-v2 RERANKER=cross-encoder:cross-encoder/ms-marco-MiniLM-L-6-v2 make up`.
+The Anthropic adapter uses the official SDK with server-side refusal fallbacks on (`fallbacks="default"`), so a policy decline is retried by the API on a fallback model within the same call. Remove `fallbacks` in `services/api/api/llm/anthropic_llm.py` to turn that off.
 
 ## What has to be fetched on your machine
 
 The build workspace for this repo has an allowlisted network, so these were not (or cannot be) fetched there:
 
-- **Docker images and Python packages** are pulled by `make up` from Docker Hub and PyPI: `kong:3.9`, `opensearchproject/opensearch:2.19.1`, `qdrant/qdrant:v1.13.4`, `redpandadata/redpanda:v24.2.7`, `python:3.11-slim`.
-- **Optional models** from Hugging Face, only if you switch `EMBEDDER`/`RERANKER` off the defaults: they download on first start into the container (add a volume for `~/.cache/huggingface` to keep them). Not tested in the build workspace.
+- **Docker images and Python packages** are pulled by `make up` from Docker Hub and PyPI: `kong:3.9`, `opensearchproject/opensearch:2.19.1`, `qdrant/qdrant:v1.13.4`, `redpandadata/redpanda:v24.2.7`, `redis:7-alpine`, `python:3.11-slim`.
+- **Ollama models** you already have: `qwen2.5:7b`, `llama3.2`, `nomic-embed-text`. The Ollama adapters were tested against a fake Ollama API only, not a real one.
+- **An Anthropic API key** for the big model, in `.env`. Without it the router skips the big model.
+- **Optional Hugging Face models**, only for `sentence-transformers:` / `cross-encoder:` settings. Not tested in the build workspace.
 - **The real article corpus** (phase 5), following [docs/ARTICLE_FORMAT.md](docs/ARTICLE_FORMAT.md). Only redistributable text belongs in this public repo.
 
 ## Phases
@@ -109,8 +159,8 @@ The build workspace for this repo has an allowlisted network, so these were not 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Repo, article format and validator | done |
-| 1 | Compose stack, Kong gateway, `/v1/ask`, Kafka ingestion, hybrid retrieval | **in review** |
-| 2 | Small/big model, routing, fallback, circuit breaker, cache, pre/post processing, WebSocket | |
+| 1 | Compose stack, Kong gateway, `/v1/ask`, Kafka ingestion, hybrid retrieval | done |
+| 2 | Small/big model, routing, fallback, circuit breaker, cache, pre/post processing, WebSocket | done |
 | 3 | Evaluation: golden set, Ragas, citation check, CI gate, red-team set | |
 | 4 | Async research jobs, multi-agent, observability, load test, scaling notes | |
 | 5 | Docs polish, interview Q&A, real article corpus | |

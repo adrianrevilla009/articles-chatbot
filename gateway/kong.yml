@@ -18,6 +18,22 @@ services:
         plugins:
           - name: key-auth
             config: {key_names: [apikey], hide_credentials: true}
+      - name: ask-ws
+        # WebSocket: Kong proxies the Upgrade. Browsers cannot set headers on a WebSocket,
+        # so key-auth also accepts ?apikey=... here (stripped before it reaches the API).
+        paths: ["/v1/ws/ask"]
+        protocols: [http, https]
+        strip_path: false
+        plugins:
+          - name: key-auth
+            config: {key_names: [apikey], key_in_query: true, hide_credentials: true}
+      - name: status
+        paths: ["/v1/status"]
+        methods: ["GET"]
+        strip_path: false
+        plugins:
+          - name: key-auth
+            config: {key_names: [apikey], hide_credentials: true}
       - name: health
         # Public liveness through the gateway: no key, still rate limited by IP.
         paths: ["/healthz"]
