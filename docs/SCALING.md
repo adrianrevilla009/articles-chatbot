@@ -5,6 +5,8 @@
 | Signal | Where | What it answers |
 |---|---|---|
 | Metrics | `GET /metrics/` on the API and retrieval service; Prometheus + Grafana with `make observability` | request rate by mode, cache hit ratio, p95 per stage, model calls by outcome, breaker states, gate failures, degraded answers |
+| Alerts | `observability/rules/`, http://localhost:9090/alerts | which production limit is broken and what to do ([EVALUATION.md](EVALUATION.md)) |
+| Traces | OpenTelemetry, to Langfuse or any OTLP backend when configured | one question with its model calls, tokens, cost and time to first token |
 | Trace events | Kafka topic `traces`, one per `/v1/ask` | the full story of one request: route, every model attempt, timings, citations, quarantined chunks. The question is stored PII-scrubbed; the answer text is not stored. |
 | Feedback | Kafka topic `feedback` via `POST /v1/feedback` | thumbs up/down keyed by `request_id`, joinable with `traces` |
 | Logs | stdout, JSON, one line per event | errors and warnings, with logger name |
@@ -13,15 +15,16 @@
 Grafana (`http://localhost:3000`, dashboard "articles-chatbot") is provisioned from
 `observability/grafana`. The `observability` profile adds about 300 MB; leave it off on a small laptop.
 
-**Why Kafka events instead of OpenTelemetry tracing?** The pipeline is one process plus one hop to
-retrieval, so a per-request event with stage timings answers the same questions as a span tree, and
-it doubles as a dataset: low-rated or degraded traces are the next golden-set items. OpenTelemetry
-becomes worth its setup once the LLM gateway or the stages run as separate services.
+**Why Kafka events next to OpenTelemetry traces?** The events double as a dataset (low-rated or degraded
+questions are the next golden-set items) and need no extra server. The traces are optional and serve
+tools like Langfuse.
 
 ## Load test
 
 `make loadtest` runs k6 (`loadtest/ask.js`) through Kong: arrival rate ramps from 5 to 40
-requests/s over 80 s, 70% repeated questions (cache hits) and 30% unique (full pipeline).
+requests/s over 80 s, 70% repeated questions (cache hits) and 30% unique (full pipeline), plus 2 WebSocket questions per second for the
+time to first token. `SMOKE=1` is a 30 s version, used in CI. The table below is from before the WebSocket
+scenario was added.
 
 Measured in the 4-CPU build workspace with the mock models (one replica of every service):
 

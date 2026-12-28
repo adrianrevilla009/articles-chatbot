@@ -12,9 +12,14 @@ import os
 from collections.abc import AsyncIterator
 from typing import Any
 
-from api.llm.base import SYSTEM_PROMPT, Generation, ProviderRefused, ProviderUnavailable, Source, build_prompt
+from api.llm.base import SYSTEM_PROMPT, Generation, ProviderRefused, ProviderUnavailable, Source, UsageToken, build_prompt
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+def _usage(msg: Any) -> dict[str, int]:
+    """Token counts of a finished message."""
+    return {"prompt_tokens": msg.usage.input_tokens, "completion_tokens": msg.usage.output_tokens}
 
 
 class AnthropicLLM:
@@ -82,7 +87,7 @@ class AnthropicLLM:
         return Generation(
             text=text,
             model=f"anthropic:{msg.model}",
-            usage={"prompt_tokens": msg.usage.input_tokens, "completion_tokens": msg.usage.output_tokens},
+            usage=_usage(msg),
         )
 
     async def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]:
@@ -102,3 +107,4 @@ class AnthropicLLM:
             raise ProviderUnavailable(f"{self.name}: connection error") from e
         if final.stop_reason == "refusal":
             raise ProviderRefused(f"{self.name}: refused")
+        yield UsageToken(_usage(final), f"anthropic:{final.model}")

@@ -34,12 +34,21 @@ switch ($Command) {
     "test"             { python -m pytest tests/unit -q }
     "eval"             { python -m evals.run_eval }
     "eval-baseline"    { python -m evals.run_eval --update-baseline }
-    "eval-ragas"       { $judge = if ($Rest) { $Rest[0] } else { "ollama:qwen2.5:7b" }; python -m evals.ragas_eval --judge $judge }
+    "eval-retrieval"   { python -m evals.run_eval --retrieval-only }
+    "eval-judge"       { $judge = if ($Rest) { $Rest[0] } else { "ollama:qwen2.5:7b" }; python -m evals.judge_eval --judge $judge }
+    "judge-export"     { python -m evals.judge_agreement export }
+    "judge-score"      { python -m evals.judge_agreement score }
+    "online-judge"     { $env:JUDGE_SAMPLE_RATE = if ($Rest) { $Rest[0] } else { "0.05" }; docker compose --profile judge up -d --build }
+    "ops-check"        { python -m evals.ops_check }
+    "test-rules"       {
+        docker compose --profile observability run --rm --no-deps --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
+        docker compose --profile observability run --rm --no-deps --entrypoint promtool -v ./observability:/o:ro prometheus test rules /o/tests/alerts_test.yml
+    }
     "research"         { python scripts/research.py ($Rest -join " ") }
     "observability"    { docker compose --profile observability up -d }
     "loadtest"         { docker compose --profile loadtest run --rm k6 }
     "test-integration" { $env:INTEGRATION = "1"; python -m pytest tests/integration -q; Remove-Item Env:INTEGRATION }
     default {
-        "Commands: up, down, reset, ingest, ask <question>, status, logs, validate, test, test-integration, eval, eval-baseline, eval-ragas [judge], research <topic>, observability, loadtest"
+        "Commands: up, down, reset, ingest, ask <question>, status, logs, validate, test, test-integration, test-rules, eval, eval-retrieval, eval-baseline, eval-judge [judge], judge-export, judge-score, online-judge [rate], ops-check, research <topic>, observability, loadtest"
     }
 }

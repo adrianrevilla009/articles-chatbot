@@ -110,7 +110,7 @@ def test_job_api_queue_and_worker():
         assert c.get("/v1/research/nope").status_code == 404
 
         wf = ResearchWorkflow(ModelRouter(MockLLM(), None, MockLLM("big")), fake_ask, fake_search)
-        c.portal.call(handle, job_id, jobs, wf)  # run the worker's handler on the app's event loop
+        c.portal.call(handle, job_id, jobs, lambda consumer: wf)  # run the worker's handler on the app's event loop
         job = c.get(f"/v1/research/{job_id}").json()
         assert job["status"] == "done" and len(job["result"]["subquestions"]) == 2
         assert [s["stage"] for s in job["steps"]][0] == "planned"

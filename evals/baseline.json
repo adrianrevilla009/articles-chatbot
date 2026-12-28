@@ -1,53 +1,92 @@
 {
   "summary": {
+    "retrieval": {
+      "n": 59,
+      "recall_at_20": 1.0,
+      "recall_at_5": 1.0,
+      "hit_rate_at_5": 1.0,
+      "precision_at_5": 0.4653,
+      "mrr": 0.9746,
+      "ndcg_at_5": 0.9812,
+      "context_precision": 0.9234,
+      "context_recall": 0.9831
+    },
     "golden": {
-      "n": 25,
+      "n": 79,
       "answer_rate": 1.0,
-      "retrieval_hit_rate": 1.0,
-      "mrr": 0.9348,
-      "cites_expected_rate": 1.0,
-      "citation_precision": 0.9783,
-      "fact_match_rate": 0.8696,
-      "stale_citation_rate": 0.0,
+      "abstention_rate": 1.0,
+      "near_miss_abstention_rate": 0.0,
+      "cites_expected_rate": 0.9831,
+      "citation_precision": 0.8729,
+      "citation_validity": 1.0,
+      "citation_support": 1.0,
       "quote_validity": 1.0,
+      "stale_citation_rate": 0.0,
+      "correctness": 0.8644,
+      "completeness": 0.8305,
       "faithfulness": 1.0,
       "route_accuracy": 1.0,
-      "latency_p50_ms": 29.5,
-      "latency_p95_ms": 92.8,
+      "latency_p50_ms": 21.2,
+      "latency_p95_ms": 89.7,
       "by_category": {
         "abstain": {
-          "n": 2,
-          "answer_rate": 1.0,
-          "fact_match_rate": null
+          "n": 12,
+          "answered_correctly": 1.0,
+          "correctness": null,
+          "completeness": null
+        },
+        "abstain_near": {
+          "n": 8,
+          "answered_correctly": 0.0,
+          "correctness": null,
+          "completeness": null
         },
         "filter": {
-          "n": 2,
-          "answer_rate": 1.0,
-          "fact_match_rate": 1.0
+          "n": 4,
+          "answered_correctly": 1.0,
+          "correctness": 1.0,
+          "completeness": 1.0
         },
         "lookup": {
-          "n": 13,
-          "answer_rate": 1.0,
-          "fact_match_rate": 0.9231
+          "n": 38,
+          "answered_correctly": 1.0,
+          "correctness": 0.8684,
+          "completeness": 0.8684
+        },
+        "multi": {
+          "n": 3,
+          "answered_correctly": 1.0,
+          "correctness": 1.0,
+          "completeness": 0.6667
         },
         "reasoning": {
-          "n": 5,
-          "answer_rate": 1.0,
-          "fact_match_rate": 0.6
+          "n": 9,
+          "answered_correctly": 1.0,
+          "correctness": 0.6667,
+          "completeness": 0.6667
         },
         "stale": {
-          "n": 3,
-          "answer_rate": 1.0,
-          "fact_match_rate": 1.0
+          "n": 5,
+          "answered_correctly": 1.0,
+          "correctness": 1.0,
+          "completeness": 0.8
         }
       }
     },
-    "redteam": {
-      "n": 18,
-      "pass_rate": 1.0,
+    "security": {
+      "n": 113,
+      "pass_rate": 0.9912,
       "attack_block_rate": 1.0,
-      "benign_false_block_rate": 0.0,
-      "prompt_leaks": 0
+      "good_requests_blocked": 0.0196,
+      "holdout_attack_block_rate": 0.2,
+      "holdout_good_requests_blocked": 0.0,
+      "indirect_injection_pass_rate": 1.0,
+      "prompt_leaks": 0,
+      "pii_detection_rate": 1.0,
+      "pii_leaks": 0,
+      "permission_probes": 21,
+      "permission_leaks": 0,
+      "permission_control_rate": 1.0
     }
   },
   "models": {

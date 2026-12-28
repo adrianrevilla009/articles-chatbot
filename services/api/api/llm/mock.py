@@ -9,7 +9,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator
 
-from api.llm.base import Generation, ProviderUnavailable, Quote, Source, build_prompt
+from api.llm.base import Generation, ProviderUnavailable, Quote, Source, UsageToken, build_prompt
 from shared.embedding import tokenize
 
 # A sentence ends at . ! or ? followed by whitespace or the end; "3.9" or "U.S." do not end one.
@@ -78,3 +78,4 @@ class MockLLM:
         gen = await self.generate(question, sources)
         for word in re.findall(r"\S+\s*", gen.text):
             yield word
+        yield UsageToken(gen.usage, gen.model)

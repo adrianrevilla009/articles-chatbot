@@ -9,7 +9,12 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from api.llm.base import SYSTEM_PROMPT, Generation, ProviderUnavailable, Source, build_prompt
+from api.llm.base import SYSTEM_PROMPT, Generation, ProviderUnavailable, Source, UsageToken, build_prompt
+
+
+def _usage(data: dict) -> dict[str, int]:
+    """Token counts from a finished Ollama response."""
+    return {"prompt_tokens": data.get("prompt_eval_count", 0), "completion_tokens": data.get("eval_count", 0)}
 
 
 class OllamaLLM:
@@ -66,7 +71,7 @@ class OllamaLLM:
         return Generation(
             text=data["message"]["content"].strip(),
             model=self.name,
-            usage={"prompt_tokens": data.get("prompt_eval_count", 0), "completion_tokens": data.get("eval_count", 0)},
+            usage=_usage(data),
         )
 
     async def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]:
@@ -83,6 +88,7 @@ class OllamaLLM:
                     if text := chunk.get("message", {}).get("content"):
                         yield text
                     if chunk.get("done"):
+                        yield UsageToken(_usage(chunk), self.name)
                         break
         except httpx.HTTPError as e:
             raise ProviderUnavailable(f"{self.name}: {e!r}") from e

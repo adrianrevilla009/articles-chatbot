@@ -1,0 +1,86 @@
+# LLM-judged metrics with real models: Ragas, DeepEval and citation support (evals/judge_eval.py).
+# Not a pull-request gate, because it costs money and judge scores vary a little between runs.
+#   by hand   Actions > judge > Run workflow. With the ANTHROPIC_API_KEY secret, or free with local models.
+#   weekly    only when the repository variable JUDGE_WEEKLY is "true" and the secret exists.
+name: judge
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Models that answer and judge
+        type: choice
+        options: [anthropic, ollama]
+        default: anthropic
+      limit:
+        description: Answers to judge (0 = all). Local models need several minutes per answer.
+        default: "20"
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency: judge
+
+jobs:
+  judge:
+    if: github.event_name == 'workflow_dispatch' || vars.JUDGE_WEEKLY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MODELS: ${{ inputs.models || 'anthropic' }}
+      LIMIT: ${{ inputs.limit || '20' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Choose the models
+        run: |
+          if [ "$MODELS" = anthropic ]; then
+            if [ -z "$ANTHROPIC_API_KEY" ]; then
+              echo "::error::Add the ANTHROPIC_API_KEY repository secret, or run this workflow with models = ollama"
+              exit 1
+            fi
+            echo "SMALL_LLM=anthropic:claude-haiku-5-5" >> "$GITHUB_ENV"
+            echo "BIG_LLM=anthropic:claude-opus-5-5" >> "$GITHUB_ENV"
+            echo "JUDGE=anthropic:claude-opus-5-5" >> "$GITHUB_ENV"
+          else
+            echo "SMALL_LLM=ollama:llama3.2" >> "$GITHUB_ENV"
+            echo "BIG_LLM=ollama:qwen2.5:7b" >> "$GITHUB_ENV"
+            echo "JUDGE=ollama:qwen2.5:7b" >> "$GITHUB_ENV"
+            echo "LLM_TIMEOUT_S=120" >> "$GITHUB_ENV"
+          fi
+      - name: Start Ollama (embeddings, and the local models when chosen)
+        run: |
+          docker run -d --name ollama -p 11434:11434 ollama/ollama
+          sleep 5
+          docker exec ollama ollama pull nomic-embed-text
+          if [ "$MODELS" = ollama ]; then
+            docker exec ollama ollama pull llama3.2
+            docker exec ollama ollama pull qwen2.5:7b
+          fi
+      - run: pip install -r evals/requirements-judge.txt
+      - run: make up
+      - run: make ingest
+      - name: Wait until every article is searchable
+        run: |
+          pip install pytest
+          INTEGRATION=1 python -m pytest tests/integration -q -k requires_api_key
+      # A failed limit here must not stop the judge: both results are wanted. The job still fails.
+      - name: Evaluation gate with real models
+        run: python -m evals.run_eval
+      - name: Judge
+        if: always()
+        run: python -m evals.judge_eval --judge "$JUDGE" $([ "$LIMIT" = 0 ] || echo --limit "$LIMIT")
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: judge-report
+          path: |
+            evals/report.json
+            evals/judge_report.json
+          if-no-files-found: ignore
+      - if: failure()
+        run: docker compose logs --tail=200

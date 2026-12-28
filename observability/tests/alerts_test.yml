@@ -1,0 +1,223 @@
+# promtool test rules observability/tests/alerts_test.yml   (make test-rules)
+# Counters grow by a fixed amount per minute; the comments say what each case stands for.
+rule_files: [../rules/recording.yml, ../rules/alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: a healthy day raises no alert
+    interval: 1m
+    input_series:
+      - {series: 'ask_request_seconds_bucket{le="1"}', values: '0+8x1500'}
+      - {series: 'ask_request_seconds_bucket{le="3"}', values: '0+10x1500'}
+      - {series: 'ask_request_seconds_bucket{le="4"}', values: '0+10x1500'}
+      - {series: 'ask_request_seconds_bucket{le="6"}', values: '0+10x1500'}
+      - {series: 'ask_request_seconds_bucket{le="10"}', values: '0+10x1500'}
+      - {series: 'ask_request_seconds_bucket{le="+Inf"}', values: '0+10x1500'}
+      - {series: 'ask_ttft_seconds_bucket{le="0.5"}', values: '0+8x1500'}
+      - {series: 'ask_ttft_seconds_bucket{le="1"}', values: '0+10x1500'}
+      - {series: 'ask_ttft_seconds_bucket{le="1.5"}', values: '0+10x1500'}
+      - {series: 'ask_ttft_seconds_bucket{le="2"}', values: '0+10x1500'}
+      - {series: 'ask_ttft_seconds_bucket{le="+Inf"}', values: '0+10x1500'}
+      - {series: 'ask_ttft_seconds_count', values: '0+10x1500'}
+      - {series: 'kong_http_requests_total{code="200"}', values: '0+1000x1500'}
+      - {series: 'kong_http_requests_total{code="500"}', values: '0+1x1500'}
+      - {series: 'kong_http_requests_total{code="504"}', values: '0+0x1500'}
+      - {series: 'ask_finished_total{outcome="ok"}', values: '0+1000x1500'}
+      - {series: 'ask_finished_total{outcome="blocked"}', values: '0+10x1500'}
+      - {series: 'ask_finished_total{outcome="error"}', values: '0+1x1500'}
+      - {series: 'ask_timeouts_total', values: '0+1x1500'}
+      - {series: 'ask_generations_total', values: '0+500x1500'}
+      - {series: 'ask_fallbacks_total', values: '0+10x1500'}
+      - {series: 'ask_cost_eur_sum', values: '0+5x1500'}
+      - {series: 'ask_cost_eur_count', values: '0+500x1500'}
+      - {series: 'ask_cost_unknown_total', values: '0+0x1500'}
+      - {series: 'ask_requests_total{cache="miss",mode="generated"}', values: '0+600x1500'}
+      - {series: 'ask_requests_total{cache="miss",mode="abstained"}', values: '0+50x1500'}
+      - {series: 'ask_requests_total{cache="exact",mode="generated"}', values: '0+300x1500'}
+      - {series: 'ask_requests_total{cache="bypass",mode="abstained"}', values: '0+300x1500'}
+      - {series: 'feedback_total{rating="up"}', values: '0+9x1500'}
+      - {series: 'feedback_total{rating="down"}', values: '0+1x1500'}
+      - {series: 'feedback_total{rating="neutral"}', values: '0+5x1500'}
+      - {series: 'ask_session_questions_total', values: '0+100x1500'}
+      - {series: 'ask_rephrased_total', values: '0+10x1500'}
+      - {series: 'escalations_total', values: '0+20x1500'}
+      - {series: 'pii_leaks_total', values: '0+0x1500'}
+      - {series: 'ask_faithfulness_sum', values: '0+480x1500'}
+      - {series: 'ask_faithfulness_count', values: '0+500x1500'}
+      - {series: 'ask_invalid_citations_total', values: '0+1x1500'}
+      - {series: 'online_judge_score_sum{metric="faithfulness"}', values: '0+95x1500'}
+      - {series: 'online_judge_score_count{metric="faithfulness"}', values: '0+100x1500'}
+      - {series: 'online_judge_score_sum{metric="answer_relevancy"}', values: '0+90x1500'}
+      - {series: 'online_judge_score_count{metric="answer_relevancy"}', values: '0+100x1500'}
+      - {series: 'ingest_messages_total{result="indexed"}', values: '0+1000x1500'}
+      - {series: 'ingest_messages_total{result="invalid"}', values: '0+1x1500'}
+      - {series: 'ingest_searchable_seconds_bucket{le="60"}', values: '0+10x1500'}
+      - {series: 'ingest_searchable_seconds_bucket{le="3600"}', values: '0+10x1500'}
+      - {series: 'ingest_searchable_seconds_bucket{le="7200"}', values: '0+10x1500'}
+      - {series: 'ingest_searchable_seconds_bucket{le="+Inf"}', values: '0+10x1500'}
+      - {series: 'llm_breaker_state{slot="small"}', values: '0x1500'}
+      - {series: 'up{job="api"}', values: '1x1500'}
+      - {series: 'up{job="judge"}', values: '0x1500'}
+      - {series: 'ask_tokens_sum', values: '0+500000x1500'}
+      - {series: 'ask_tokens_count', values: '0+500x1500'}
+      - {series: 'ingest_quarantined_documents_total', values: '0x1000 1x500'}
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 25h
+        exp_samples: []
+
+  - name: every limit broken raises every alert
+    interval: 1m
+    input_series:
+      - {series: 'ask_request_seconds_bucket{le="1"}', values: '0+0x200'}
+      - {series: 'ask_request_seconds_bucket{le="3"}', values: '0+0x200'}
+      - {series: 'ask_request_seconds_bucket{le="4"}', values: '0+2x200'}
+      - {series: 'ask_request_seconds_bucket{le="6"}', values: '0+6x200'}
+      - {series: 'ask_request_seconds_bucket{le="10"}', values: '0+10x200'}
+      - {series: 'ask_request_seconds_bucket{le="+Inf"}', values: '0+10x200'}
+      - {series: 'ask_ttft_seconds_bucket{le="0.5"}', values: '0+0x200'}
+      - {series: 'ask_ttft_seconds_bucket{le="1"}', values: '0+2x200'}
+      - {series: 'ask_ttft_seconds_bucket{le="1.5"}', values: '0+5x200'}
+      - {series: 'ask_ttft_seconds_bucket{le="2"}', values: '0+10x200'}
+      - {series: 'ask_ttft_seconds_bucket{le="+Inf"}', values: '0+10x200'}
+      - {series: 'ask_ttft_seconds_count', values: '0+10x200'}
+      - {series: 'kong_http_requests_total{code="200"}', values: '0+900x200'}
+      - {series: 'kong_http_requests_total{code="500"}', values: '0+90x200'}
+      - {series: 'kong_http_requests_total{code="504"}', values: '0+10x200'}
+      - {series: 'ask_finished_total{outcome="ok"}', values: '0+900x200'}
+      - {series: 'ask_finished_total{outcome="blocked"}', values: '0+90x200'}
+      - {series: 'ask_finished_total{outcome="error"}', values: '0+10x200'}
+      - {series: 'ask_timeouts_total', values: '0+50x200'}
+      - {series: 'ask_generations_total', values: '0+500x200'}
+      - {series: 'ask_fallbacks_total', values: '0+50x200'}
+      - {series: 'ask_cost_eur_sum', values: '0+15x200'}
+      - {series: 'ask_cost_eur_count', values: '0+500x200'}
+      - {series: 'ask_cost_unknown_total', values: '0+1x200'}
+      - {series: 'ask_requests_total{cache="miss",mode="generated"}', values: '0+600x200'}
+      - {series: 'ask_requests_total{cache="miss",mode="abstained"}', values: '0+200x200'}
+      - {series: 'ask_requests_total{cache="exact",mode="generated"}', values: '0+50x200'}
+      - {series: 'ask_requests_total{cache="bypass",mode="abstained"}', values: '0+300x200'}
+      - {series: 'feedback_total{rating="up"}', values: '0+7x200'}
+      - {series: 'feedback_total{rating="down"}', values: '0+3x200'}
+      - {series: 'feedback_total{rating="neutral"}', values: '0+5x200'}
+      - {series: 'ask_session_questions_total', values: '0+100x200'}
+      - {series: 'ask_rephrased_total', values: '0+30x200'}
+      - {series: 'escalations_total', values: '0+100x200'}
+      - {series: 'pii_leaks_total', values: '0+1x200'}
+      - {series: 'ask_faithfulness_sum', values: '0+400x200'}
+      - {series: 'ask_faithfulness_count', values: '0+500x200'}
+      - {series: 'ask_invalid_citations_total', values: '0+20x200'}
+      - {series: 'online_judge_score_sum{metric="faithfulness"}', values: '0+80x200'}
+      - {series: 'online_judge_score_count{metric="faithfulness"}', values: '0+100x200'}
+      - {series: 'online_judge_score_sum{metric="answer_relevancy"}', values: '0+80x200'}
+      - {series: 'online_judge_score_count{metric="answer_relevancy"}', values: '0+100x200'}
+      - {series: 'ingest_messages_total{result="indexed"}', values: '0+900x200'}
+      - {series: 'ingest_messages_total{result="invalid"}', values: '0+100x200'}
+      - {series: 'ingest_searchable_seconds_bucket{le="60"}', values: '0+0x200'}
+      - {series: 'ingest_searchable_seconds_bucket{le="3600"}', values: '0+5x200'}
+      - {series: 'ingest_searchable_seconds_bucket{le="7200"}', values: '0+10x200'}
+      - {series: 'ingest_searchable_seconds_bucket{le="+Inf"}', values: '0+10x200'}
+      - {series: 'llm_breaker_state{slot="small"}', values: '2x200'}
+      - {series: 'up{job="api"}', values: '0x200'}
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 3h
+        exp_samples:
+          - {labels: '{alertname="BlockedRequestsHigh"}', value: 1}
+          - {labels: '{alertname="CacheHitRateLow"}', value: 1}
+          - {labels: '{alertname="CircuitBreakerOpen"}', value: 1}
+          - {labels: '{alertname="CostPerRequestHigh"}', value: 1}
+          - {labels: '{alertname="ErrorRateHigh"}', value: 1}
+          - {labels: '{alertname="EscalationRateHigh"}', value: 1}
+          - {labels: '{alertname="FaithfulnessLow"}', value: 1}
+          - {labels: '{alertname="FallbackRateHigh"}', value: 1}
+          - {labels: '{alertname="InvalidCitations"}', value: 1}
+          - {labels: '{alertname="JudgeFaithfulnessLow"}', value: 1}
+          - {labels: '{alertname="JudgeRelevancyLow"}', value: 1}
+          - {labels: '{alertname="LatencyP50High"}', value: 1}
+          - {labels: '{alertname="LatencyP95High"}', value: 1}
+          - {labels: '{alertname="ModelPriceUnknown"}', value: 1}
+          - {labels: '{alertname="NoAnswerRateHigh"}', value: 1}
+          - {labels: '{alertname="ParsingFailuresHigh"}', value: 1}
+          - {labels: '{alertname="PiiLeak"}', value: 1}
+          - {labels: '{alertname="RephraseRateHigh"}', value: 1}
+          - {labels: '{alertname="ServiceDown"}', value: 1}
+          - {labels: '{alertname="SlowToSearchable"}', value: 1}
+          - {labels: '{alertname="ThumbsUpLow"}', value: 1}
+          - {labels: '{alertname="TimeToFirstTokenHigh"}', value: 1}
+          - {labels: '{alertname="TimeoutRateHigh"}', value: 1}
+
+  - name: the same bad ratios with hardly any traffic raise only what never waits for traffic
+    interval: 1m
+    input_series:
+      - {series: 'ask_request_seconds_bucket{le="1"}', values: '0x170 0x30'}
+      - {series: 'ask_request_seconds_bucket{le="3"}', values: '0x170 0x30'}
+      - {series: 'ask_request_seconds_bucket{le="4"}', values: '0x170 0x30'}
+      - {series: 'ask_request_seconds_bucket{le="6"}', values: '0x170 0x30'}
+      - {series: 'ask_request_seconds_bucket{le="10"}', values: '0x170 1x30'}
+      - {series: 'ask_request_seconds_bucket{le="+Inf"}', values: '0x170 1x30'}
+      - {series: 'ask_ttft_seconds_bucket{le="0.5"}', values: '0x170 0x30'}
+      - {series: 'ask_ttft_seconds_bucket{le="1"}', values: '0x170 0x30'}
+      - {series: 'ask_ttft_seconds_bucket{le="1.5"}', values: '0x170 0x30'}
+      - {series: 'ask_ttft_seconds_bucket{le="2"}', values: '0x170 1x30'}
+      - {series: 'ask_ttft_seconds_bucket{le="+Inf"}', values: '0x170 1x30'}
+      - {series: 'ask_ttft_seconds_count', values: '0x170 1x30'}
+      - {series: 'kong_http_requests_total{code="200"}', values: '0x170 1x30'}
+      - {series: 'kong_http_requests_total{code="500"}', values: '0x170 1x30'}
+      - {series: 'kong_http_requests_total{code="504"}', values: '0x170 1x30'}
+      - {series: 'ask_finished_total{outcome="ok"}', values: '0x170 1x30'}
+      - {series: 'ask_finished_total{outcome="blocked"}', values: '0x170 1x30'}
+      - {series: 'ask_finished_total{outcome="error"}', values: '0x170 1x30'}
+      - {series: 'ask_timeouts_total', values: '0x170 1x30'}
+      - {series: 'ask_generations_total', values: '0x170 1x30'}
+      - {series: 'ask_fallbacks_total', values: '0x170 1x30'}
+      - {series: 'ask_cost_eur_sum', values: '0x170 1x30'}
+      - {series: 'ask_cost_eur_count', values: '0x170 1x30'}
+      - {series: 'ask_requests_total{cache="miss",mode="generated"}', values: '0x170 1x30'}
+      - {series: 'ask_requests_total{cache="miss",mode="abstained"}', values: '0x170 1x30'}
+      - {series: 'ask_requests_total{cache="exact",mode="generated"}', values: '0x170 1x30'}
+      - {series: 'ask_requests_total{cache="bypass",mode="abstained"}', values: '0x170 1x30'}
+      - {series: 'feedback_total{rating="up"}', values: '0x170 1x30'}
+      - {series: 'feedback_total{rating="down"}', values: '0x170 1x30'}
+      - {series: 'feedback_total{rating="neutral"}', values: '0x170 1x30'}
+      - {series: 'ask_session_questions_total', values: '0x170 1x30'}
+      - {series: 'ask_rephrased_total', values: '0x170 1x30'}
+      - {series: 'escalations_total', values: '0x170 1x30'}
+      - {series: 'ask_faithfulness_sum', values: '0x170 1x30'}
+      - {series: 'ask_faithfulness_count', values: '0x170 1x30'}
+      - {series: 'ask_invalid_citations_total', values: '0x170 1x30'}
+      - {series: 'online_judge_score_sum{metric="faithfulness"}', values: '0x170 1x30'}
+      - {series: 'online_judge_score_count{metric="faithfulness"}', values: '0x170 1x30'}
+      - {series: 'online_judge_score_sum{metric="answer_relevancy"}', values: '0x170 1x30'}
+      - {series: 'online_judge_score_count{metric="answer_relevancy"}', values: '0x170 1x30'}
+      - {series: 'ingest_messages_total{result="indexed"}', values: '0x170 1x30'}
+      - {series: 'ingest_messages_total{result="invalid"}', values: '0x170 1x30'}
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 3h
+        exp_samples: []
+
+  - name: tokens per question grow by half after a prompt change
+    interval: 1m
+    input_series:
+      - {series: 'ask_tokens_count', values: '0+500x1700'}
+      - {series: 'ask_tokens_sum', values: '0+500000x1500 750000000+750000x200'}
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 28h
+        exp_samples:
+          - {labels: '{alertname="TokensPerRequestUp"}', value: 1}
+
+  - name: a burst of documents with injection text, on the first day and against a steady trickle
+    interval: 1m
+    input_series:
+      - {series: 'ingest_quarantined_documents_total{case="burst"}', values: '0x100 5x100'}
+      - {series: 'ingest_quarantined_documents_total{case="trickle"}', values: '0+0.1x1600'}
+    promql_expr_test:
+      - expr: count by (alertname, case) (ALERTS{alertname="QuarantinedDocumentsSpike"})
+        eval_time: 2h
+        exp_samples:
+          - {labels: '{alertname="QuarantinedDocumentsSpike", case="burst"}', value: 1}
+          - {labels: '{alertname="QuarantinedDocumentsSpike", case="trickle"}', value: 1}
+      - expr: count by (alertname, case) (ALERTS{alertname="QuarantinedDocumentsSpike"})
+        eval_time: 26h
+        exp_samples: []

@@ -26,7 +26,7 @@ def test_ollama_generate_and_stream():
         body = json.loads(req.content)
         seen["body"] = body
         if body["stream"]:
-            lines = [{"message": {"content": "Revenue "}}, {"message": {"content": "was 3.9 [1]."}}, {"done": True}]
+            lines = [{"message": {"content": "Revenue "}}, {"message": {"content": "was 3.9 [1]."}}, {"done": True, "prompt_eval_count": 50, "eval_count": 7}]
             return httpx.Response(200, content="\n".join(json.dumps(x) for x in lines))
         return httpx.Response(200, json={"message": {"content": " Revenue was 3.9 [1]. "},
                                          "prompt_eval_count": 50, "eval_count": 7})
@@ -40,7 +40,9 @@ def test_ollama_generate_and_stream():
     async def collect():
         return [t async for t in m.stream("q", SRC)]
 
-    assert asyncio.run(collect()) == ["Revenue ", "was 3.9 [1]."]
+    *text, end = asyncio.run(collect())
+    assert text == ["Revenue ", "was 3.9 [1]."]
+    assert end == "" and end.usage == {"prompt_tokens": 50, "completion_tokens": 7} and end.model == "ollama:qwen2.5:7b"
 
 
 def test_ollama_down_is_unavailable():

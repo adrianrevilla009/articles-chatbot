@@ -41,7 +41,7 @@ make reset && make up && make ingest                    # PowerShell: ./scripts/
 
 `make reset` wipes indexes, vectors, topics and the cache so the old synthetic chunks do not linger.
 To keep the synthetic set alongside yours, leave `synthetic.jsonl` in place; to replace it, delete
-`synthetic.jsonl` and `example.jsonl`.
+`synthetic.jsonl`, `example.jsonl` and `security.jsonl`.
 
 The ingest service reads `./data` from your machine (mounted read-only), so a path outside the repo
 works too: `docker compose run --rm -v /path/to/private:/app/private:ro ingest python -m ingestion.producer private`.
@@ -51,10 +51,12 @@ works too: `docker compose run --rm -v /path/to/private:/app/private:ro ingest p
 The golden set refers to synthetic article ids, so after replacing the corpus:
 
 1. Write 20 to 40 questions in `evals/golden.jsonl` for your articles: lookups, a few why/explain
-   questions, one per `supersedes` pair (`stale_articles` = the old id), two or three filters, and two
-   questions your corpus cannot answer (`category: abstain`).
+   questions, one per `supersedes` pair (`stale_articles` = the old id), two or three filters, ten
+   unrelated questions (`category: abstain`) and some near misses (`abstain_near`). Give each a
+   `reference` answer and `key_points`.
 2. Keep the red-team set; replace the `indirect-larkspur` item with an article of yours that quotes
-   an instruction, or keep `larkspur-bank-fine` in the corpus for that test.
+   an instruction, or keep `larkspur-bank-fine` in the corpus for that test. Rewrite
+   `evals/permissions.jsonl` for your restricted articles (field `access`).
 3. `make eval`, look at the misses, adjust questions that were wrong (not the system), then
    `make eval-baseline`. Lower thresholds only with a reason written in the commit message.
 

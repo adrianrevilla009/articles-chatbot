@@ -9,6 +9,7 @@ derives `Chunk` objects from it. Why each field exists:
                 postprocess service can verify a quote exists in the source
 - published_at  recency ranking and stale-fact evaluation
 - supersedes    marks older articles this one corrects (stale-answer tests)
+- access        which reader groups may see the article (permission-leak tests)
 - license       the repo is public, so only redistributable text is allowed
 """
 from __future__ import annotations
@@ -39,6 +40,7 @@ class Article(BaseModel):
     tags: list[str] = Field(default_factory=list)
     updated_at: datetime | None = None
     supersedes: list[str] = Field(default_factory=list)
+    access: list[str] = Field(default_factory=lambda: ["public"], min_length=1)  # reader groups, any one is enough
 
     @field_validator("published_at", "updated_at")
     @classmethod
@@ -79,5 +81,6 @@ class Chunk(BaseModel):
     tags: list[str] = Field(default_factory=list)
     updated_at: datetime | None = None
     supersedes: list[str] = Field(default_factory=list)
+    access: list[str] = Field(default_factory=lambda: ["public"])
     # Filled by the ingestion worker; not stored in OpenSearch, only in Qdrant.
     embedding: list[float] | None = None

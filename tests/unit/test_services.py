@@ -1,52 +1,14 @@
-"""Ingest the synthetic corpus into in-memory stores, then call retrieval and the API in-process."""
-import asyncio
-import json
-
-import fakeredis
+"""Retrieval and the API in-process over the synthetic corpus (fixtures in conftest.py)."""
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 from api.app import build_app as build_api
 from api.cache import AnswerCache
+from api.events import MemoryBus
 from api.llm.base import Generation
 from api.llm.mock import MockLLM
 from api.router import ModelRouter
-from ingestion.pipeline import Indexer, prepare
-from retrieval.app import Deps
-from retrieval.app import build_app as build_retrieval
-from retrieval.rerank import LexicalReranker
 from shared.embedding import HashingEmbedder
-
-from .fakes import FakeOpenSearch, FakeQdrant
-
-
-@pytest.fixture(scope="module")
-def stores(corpus):
-    os_, qd = FakeOpenSearch(), FakeQdrant()
-    idx, emb = Indexer(os_, qd), HashingEmbedder()
-    for a in corpus:
-        asyncio.run(idx.index(prepare(json.dumps(a.model_dump(mode="json")).encode(), emb, 500, 80)))
-    return os_, qd
-
-
-@pytest.fixture(scope="module")
-def retrieval_app(stores):
-    app = build_retrieval(Deps(*stores, HashingEmbedder(), LexicalReranker()))
-    with TestClient(app):  # keep its lifespan running for every test in the module
-        yield app
-
-
-def make_api(retrieval_app, small=None, big=None, redis=None):
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=retrieval_app), base_url="http://retrieval")
-    router = ModelRouter(small or MockLLM("small"), None, big or MockLLM("big"))
-    return build_api(router=router, retrieval=client, cache=AnswerCache(redis), embedder=HashingEmbedder())
-
-
-@pytest.fixture()
-def api(retrieval_app):
-    with TestClient(make_api(retrieval_app, redis=fakeredis.FakeAsyncRedis())) as c:
-        yield c
 
 
 def test_search_returns_fused_reranked_hits_with_supersession(retrieval_app):
@@ -100,8 +62,8 @@ def test_injection_is_rejected(api):
     assert r.status_code == 400 and r.json()["reason"] == "prompt_injection"
 
 
-def test_degraded_mode_when_every_model_fails(retrieval_app):
-    app = make_api(retrieval_app, small=MockLLM(fail=True), big=MockLLM("big", fail=True))
+def test_degraded_mode_when_every_model_fails(make_api):
+    app = make_api(small=MockLLM(fail=True), big=MockLLM("big", fail=True))
     with TestClient(app) as c:
         body = c.post("/v1/ask", json={"question": "What did Vexa recall?"}).json()
         status = c.get("/v1/status").json()
@@ -120,15 +82,15 @@ class Hallucinating:
         return Generation("Vexa's chief executive resigned after the recall [1].", self.name)
 
 
-def test_failed_gate_escalates_to_big_model(retrieval_app):
-    with TestClient(make_api(retrieval_app, small=Hallucinating())) as c:
+def test_failed_gate_escalates_to_big_model(make_api):
+    with TestClient(make_api(small=Hallucinating())) as c:
         body = c.post("/v1/ask", json={"question": "What did Vexa recall?"}).json()
     assert body["mode"] == "generated" and body["model"] == "mock-extractive-v1:big"
     assert any(a.get("escalation") for a in body["attempts"])
 
 
-def test_failed_gate_everywhere_degrades(retrieval_app):
-    with TestClient(make_api(retrieval_app, small=Hallucinating(), big=Hallucinating())) as c:
+def test_failed_gate_everywhere_degrades(make_api):
+    with TestClient(make_api(small=Hallucinating(), big=Hallucinating())) as c:
         body = c.post("/v1/ask", json={"question": "What did Vexa recall?"}).json()
     assert body["mode"] == "degraded" and body["degraded_reason"] == "faithfulness_gate"
     assert body["rejected_answer"].startswith("Vexa's chief executive")
@@ -174,14 +136,9 @@ def test_injected_chunk_is_quarantined(api):
     assert any(cid.startswith("larkspur-bank-fine#") for cid in body["retrieval"]["quarantined"])
 
 
-def test_traces_and_metrics_are_emitted(retrieval_app):
-    from api.events import MemoryBus
-
+def test_traces_and_metrics_are_emitted(make_api):
     bus = MemoryBus()
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=retrieval_app), base_url="http://retrieval")
-    app = build_api(router=ModelRouter(MockLLM(), None, MockLLM("big")), retrieval=client, cache=AnswerCache(None),
-                    embedder=HashingEmbedder(), bus=bus)
-    with TestClient(app) as c:
+    with TestClient(make_api(bus=bus)) as c:
         body = c.post("/v1/ask", json={"question": "me@x.org: what did Vexa recall?"}).json()
         metrics = c.get("/metrics/").text
     topic, key, event = bus.events[0]

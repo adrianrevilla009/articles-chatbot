@@ -17,6 +17,7 @@ from shared.article_schema import Chunk
 HIT_FIELDS = [
     "chunk_id", "article_id", "text", "char_start", "char_end", "title", "url", "source",
     "published_at", "updated_at", "license", "language", "authors", "section", "tags", "supersedes",
+    "access",
 ]
 
 OPENSEARCH_MAPPING: dict[str, Any] = {
@@ -42,6 +43,7 @@ OPENSEARCH_MAPPING: dict[str, Any] = {
             "section": {"type": "keyword"},
             "tags": {"type": "keyword"},
             "supersedes": {"type": "keyword"},
+            "access": {"type": "keyword"},
         },
     },
 }
@@ -64,14 +66,17 @@ class OpenSearchStore:
         self.http = client or httpx.AsyncClient(base_url=url, timeout=10.0)
 
     async def ensure_index(self) -> None:
-        """Create the index with OPENSEARCH_MAPPING if it does not exist yet. Safe to call on every
-        start.
+        """Create the index with OPENSEARCH_MAPPING, or add fields introduced since it was created.
+        Safe to call on every start.
         """
         r = await self.http.head(f"/{self.index}")
         if r.status_code == 404:
             r = await self.http.put(f"/{self.index}", json=OPENSEARCH_MAPPING)
             if r.status_code >= 400 and "resource_already_exists" not in r.text:
                 r.raise_for_status()
+            return
+        r = await self.http.put(f"/{self.index}/_mapping", json=OPENSEARCH_MAPPING["mappings"])
+        r.raise_for_status()
 
     async def delete_article(self, article_id: str) -> None:
         """Delete every chunk of one article. Called before re-indexing it so no old chunks are left
@@ -122,8 +127,10 @@ class OpenSearchStore:
         r.raise_for_status()
         return [{**h["_source"], "score": h["_score"]} for h in r.json()["hits"]["hits"]]
 
-    async def superseded_by(self, article_ids: list[str]) -> dict[str, list[str]]:
-        """For each given article id, which articles in the corpus declare they supersede it."""
+    async def superseded_by(self, article_ids: list[str], access: list[str]) -> dict[str, list[str]]:
+        """For each given article id, which articles declare they supersede it. Only articles the
+        reader's ``access`` groups may see: even the id of a restricted article is a leak.
+        """
         if not article_ids:
             return {}
         # The link is stored on the newer article ("I supersede X"), but we need the reverse
@@ -132,7 +139,7 @@ class OpenSearchStore:
         # article ids that point at it ("new"). size 0 because we only want the groups, not the hits.
         body = {
             "size": 0,
-            "query": {"terms": {"supersedes": article_ids}},
+            "query": {"bool": {"filter": [{"terms": {"supersedes": article_ids}}, {"terms": {"access": access}}]}},
             "aggs": {
                 "old": {
                     "terms": {"field": "supersedes", "size": 1000, "include": article_ids},
@@ -216,7 +223,7 @@ class QdrantStore:
         if r.status_code >= 400 and "already exists" not in r.text:
             r.raise_for_status()
         for field, schema in [("article_id", "keyword"), ("section", "keyword"), ("tags", "keyword"),
-                              ("source", "keyword"), ("published_at", "datetime")]:
+                              ("source", "keyword"), ("access", "keyword"), ("published_at", "datetime")]:
             await self.http.put(
                 f"/collections/{self.collection}/index?wait=true",
                 json={"field_name": field, "field_schema": schema},

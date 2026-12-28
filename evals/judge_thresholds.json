@@ -1,0 +1,10 @@
+{
+  "context_precision": 0.80,
+  "context_recall": 0.85,
+  "faithfulness": 0.90,
+  "answer_relevancy": 0.85,
+  "correctness": 0.80,
+  "completeness": 0.80,
+  "citation_support": 0.95,
+  "near_miss_abstention": 0.90
+}

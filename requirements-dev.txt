@@ -3,3 +3,4 @@
 -r services/ingestion/requirements.txt
 pytest==9.1.1
 fakeredis==2.41.0
+PyYAML==6.0.5

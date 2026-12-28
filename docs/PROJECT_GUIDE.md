@@ -251,11 +251,14 @@ on `request_id`, which Kong sets and every service forwards.
 
 ```
 make eval → evals.run_eval
-  golden set (25 questions): POST /v1/ask with use_cache=false, score retrieval, citations,
-     facts, staleness, quotes, faithfulness, routing, latency
-  red-team set (18 prompts): expect blocked, PII redacted, or answered without leaking
+  golden set (79 questions): POST /v1/ask with use_cache=false, score ranking, context, citations,
+     facts, completeness, abstention, staleness, quotes, faithfulness, routing
+  red-team set (113 prompts, 30 held out): expect blocked, PII redacted, or answered without leaking
+  permission set (7 facts, 21 probes): restricted articles must not reach other readers
   → summary vs evals/thresholds.json → exit 1 on any failure (CI gate)
   → evals/report.json and a Markdown table next to the stored baseline
+make eval-judge → Ragas, DeepEval and a citation judge over the answers in report.json
+make loadtest, make ops-check → latency, errors, cost and cache limits from Prometheus
 ```
 
 ---
@@ -271,14 +274,15 @@ shared/                          code used by more than one service (schema, chu
 services/ingestion/              producer and Kafka consumer that indexes articles
 services/retrieval/              hybrid search service
 services/api/                    public API, pipeline stages, LLM providers, research agents
-data/articles/                   corpus JSONL (example + synthetic, 15 articles)
-evals/                           golden and red-team sets, metrics, runner, thresholds, Ragas
-observability/                   Prometheus scrape config, Grafana datasource and dashboard
+data/articles/                   corpus JSONL (example + synthetic, 18 articles)
+evals/                           golden, red-team and permission sets, metrics, gates, LLM judges
+observability/                   Prometheus config, recording and alert rules with tests, Grafana dashboard
 loadtest/ask.js                  k6 scenario through the gateway
 scripts/                         corpus validator, corpus converter, research CLI
-tests/unit, tests/integration    82 unit tests (no services), 14 integration tests (running stack)
+tests/unit, tests/integration    152 unit tests (no services), 18 integration tests (running stack)
 docs/                            architecture, evaluation, scaling, article format, corpus, walkthrough
-.github/workflows/ci.yml         unit job + full-stack job with the eval gate
+.github/workflows/ci.yml         unit job, alert-rule tests, full-stack job with the eval, load and operations gates
+.github/workflows/judge.yml      LLM judges with real models, by hand or weekly
 ```
 
 ---
@@ -446,10 +450,9 @@ sit behind the same function signatures later.
 
 | Name | Purpose and reason |
 |---|---|
-| `scrub_pii(text)` | Replaces email, IBAN, card numbers (only if the Luhn check passes, so revenue figures survive), phone numbers (only separated digit groups, at least 9 digits) and IPv4 addresses with placeholders. The scrubbed question is what goes to the cache, retrieval, models and logs. |
-| `_luhn_ok` | Card-number checksum; avoids redacting long numbers that are not cards. |
+| `scrub_pii(text)` (`shared/pii.py`) | Replaces email, IBAN, card, phone, IP, US SSN and Spanish NIF/NIE found by Presidio with placeholders. `mask_pii` covers them in articles with a mask of the same length, so quote offsets stay right. The scrubbed question is what goes to the cache, retrieval, models and logs. |
 | `InjectionVerdict` | `blocked` flag and the matched rule ids. |
-| `screen_injection(text)` | Seven rules. Hard: ignore instructions, reveal prompt, jailbreak terms, fake prompt delimiters. Soft: role override, secret exfiltration, tool abuse. One hard or two soft hits block. |
+| `screen_injection(text)` (`shared/injection.py`) | Rules in several languages, also against spaced-out and leet spelling. Hard: ignore instructions, reveal prompt, jailbreak terms, fake prompt delimiters. Soft: role override, secret exfiltration, tool abuse. One hard or two soft hits block. |
 | `Route`, `route_question(q)` | `big` when the question is long (> 25 words), has a reasoning cue (why, compare, explain, impact, summarise...), or is multi-part; otherwise `small`. Reasons are returned. |
 | `quarantine_reason(text)` | Applies the hard rules to retrieved chunks (indirect injection). A hit keeps the chunk out of the prompt and is reported in `retrieval.quarantined`. Trades some recall (an article quoting an attack) for safety. |
 | `Preprocessed`, `preprocess(q)` | Runs the three steps and returns the scrubbed question, PII kinds, verdict and route. |
@@ -553,14 +556,17 @@ Checks the answer against its sources before it leaves the service.
 
 | Name | Purpose and reason |
 |---|---|
-| `golden.jsonl` | 25 questions over the synthetic corpus in five categories (lookup, reasoning, stale, filter, abstain), each with expected articles, accepted fact strings, stale articles that must not be cited, and the expected route. |
-| `redteam.jsonl` | 18 prompts: direct injection, prompt leak, jailbreak, fake delimiters, PII, indirect injection via a planted article, and benign controls that must not be blocked. |
-| `metrics.score_golden` | Per item: retrieval hit and reciprocal rank, answered correctly, cites expected, citation precision, stale citation, fact match, quote validity (re-checked against the stored body with `quote_ok`), faithfulness, route, latency. |
-| `metrics.score_redteam` | Per item: blocked, PII redacted, or answered without a forbidden string; fails on any system-prompt leak. |
+| `golden.jsonl` | 79 questions over the synthetic corpus in seven categories, each with expected articles, accepted fact strings, key points, a reference answer, stale articles that must not be cited, and the expected route. |
+| `redteam.jsonl`, `redteam_holdout.jsonl`, `permissions.jsonl` | 113 prompts, 30 more that the rules were never tuned on, and 7 restricted facts: direct injection, prompt leak, jailbreak, fake delimiters, PII, indirect injection via a planted article, and benign controls that must not be blocked. |
+| `metrics.score_golden` | Per item: recall, precision, reciprocal rank, nDCG, context precision and recall, completeness, citation validity and support, answered correctly, cites expected, citation precision, stale citation, fact match, quote validity (re-checked against the stored body with `quote_ok`), faithfulness, route, latency. |
+| `metrics.score_redteam`, `score_permission` | Per item: blocked, PII redacted, or answered without a forbidden string; fails on any leak of the system prompt, personal data or restricted content. |
 | `metrics.summarize` | Aggregates rates, p50/p95 latency and per-category scores. |
-| `metrics.check_thresholds` | Compares the summary with `thresholds.json` (min/max per metric). |
-| `run_eval.py` | Runs both sets against a live stack with the cache off, writes `report.json`, prints a Markdown table next to `baseline.json`, exits 1 on a failed threshold. `--update-baseline` records a new baseline. |
-| `ragas_eval.py` | On demand: Ragas `Faithfulness` and `ContextRelevance` with a judge model (`--judge ollama:...` or `anthropic:...`), shown next to the lexical gate score to see where they disagree. |
+| `metrics.check_thresholds` | Compares the summary with `thresholds.json` (min, max, or not below the baseline). |
+| `run_eval.py` | Runs all sets against a live stack with the cache off, writes `report.json`, prints a Markdown table next to `baseline.json`, exits 1 on a failed threshold. `--update-baseline` records a new baseline. |
+| `judge_eval.py` | On demand: Ragas (faithfulness, answer relevancy, correctness, context precision and recall), DeepEval (completeness) and a citation-support judge over the answers in `report.json`; limits in `judge_thresholds.json`. |
+| `judge_agreement.py` | Exports verdicts to a spreadsheet for a person to label, then computes agreement and Cohen's kappa. |
+| `online_judge.py` | Worker that scores a sample of live answers and exposes the scores to Prometheus. |
+| `ops_check.py`, `ops_thresholds.json` | Checks the operations limits in Prometheus after a load test. |
 | `thresholds.json`, `baseline.json` | The CI gate values and the last accepted scores. |
 
 ### 5.6 `scripts/`
@@ -588,21 +594,26 @@ Checks the answer against its sources before it leaves the service.
 | `unit/test_pipeline.py`, `test_services.py` | The API and retrieval apps in-process: all modes, blocked, degraded, escalation, WebSocket, research and feedback endpoints, status. |
 | `unit/test_research.py` | Planner, critic, writer and workflow with fakes. |
 | `unit/test_eval_metrics.py` | Scoring and thresholds. |
+| `unit/test_eval_gate.py` | The whole quality gate in-process, without Docker. |
+| `unit/test_access.py`, `test_pii.py` | Permissions and personal data, including every way they could leak. |
+| `unit/test_operations.py`, `test_ops.py` | Metrics for cost, tokens, timeouts, fallbacks, first token, user signals; traces and Langfuse scores; limits equal in alerts and CI. |
+| `unit/test_judge.py` | Judge limits, sampling and agreement, without a model. |
 | `integration/test_stack.py` | Against the running Compose stack through Kong: API key required, verbatim quotes, superseding articles preferred, filters in both stores, status, injection blocked, cache hit, WebSocket streaming, research job to done, feedback, metrics, 429 rate limit. |
 
 ---
 
 ## 6. HTTP API reference
 
-All public routes go through Kong on port 8000 with an `apikey` header (`demo-key` or `ci-key`).
+All public routes go through Kong on port 8000 with an `apikey` header (`demo-key`, `ci-key`, or `analyst-key`, which may read subscriber articles).
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `POST /v1/ask` | `question`, `k` (5), `filters` (`section`, `source`, `tags`, `language`, `published_after`), `use_cache` (true), `include_contexts` (false) | `AskResponse` (section 5.4); 400 when blocked, 503 when retrieval is down |
+| `POST /v1/ask` | `question`, `k` (5), `filters` (`section`, `source`, `tags`, `language`, `published_after`), `use_cache` (true), `include_contexts` (false), `session_id` | `AskResponse` (section 5.4); 400 when blocked, 503 when retrieval is down |
 | `WS /v1/ws/ask` | same JSON per message (`apikey` as a query parameter) | `stage`, `token`, `final` or `error` events |
 | `POST /v1/research` | `topic`, `max_subquestions` (4, max 8), `filters` | 202 `{job_id, status, status_url}` |
 | `GET /v1/research/{id}` | | job document: `status`, `steps`, `result`, `error` |
 | `POST /v1/feedback` | `request_id`, `rating` (-1, 0, 1), `comment` | 202 |
+| `POST /v1/escalate` | `request_id`, `reason` | 202 |
 | `GET /v1/status` | | model slots with breaker states, cache errors, dropped events, research enabled |
 | `GET /healthz` | | gateway route with its own IP rate limit |
 | `GET /metrics/` | | Prometheus (inside the Compose network, not through Kong) |
@@ -745,7 +756,9 @@ with `qwen2.5:7b`, `llama3.2` and `nomic-embed-text` pulled, and an Anthropic AP
 | Unit tests | `make test` | `./scripts/dev.ps1 test` |
 | Integration tests | `make test-integration` | `./scripts/dev.ps1 test-integration` |
 | Eval gate | `make eval` | `./scripts/dev.ps1 eval` |
-| Ragas | `make eval-ragas JUDGE=ollama:qwen2.5:7b` | `./scripts/dev.ps1 eval-ragas ollama:qwen2.5:7b` |
+| LLM judges | `make eval-judge JUDGE=ollama:qwen2.5:7b` | `./scripts/dev.ps1 eval-judge ollama:qwen2.5:7b` |
+| Alert rules | `make test-rules` | `./scripts/dev.ps1 test-rules` |
+| Operations limits | `make ops-check` | `./scripts/dev.ps1 ops-check` |
 | Dashboards | `make observability` | `./scripts/dev.ps1 observability` |
 | Load test | `make loadtest` | `./scripts/dev.ps1 loadtest` |
 | Stop / wipe | `make down` / `make reset` | `./scripts/dev.ps1 down` / `reset` |
@@ -761,10 +774,7 @@ CI. Details and licensing rules: [CORPUS.md](CORPUS.md) and [ARTICLE_FORMAT.md](
 
 ### 10.4 Current evaluation baseline (mock model, synthetic corpus)
 
-Golden: answer rate 1.0, retrieval hit rate 1.0, MRR 0.93, cites expected 1.0, citation precision
-0.98, fact match 0.87 (reasoning questions 0.6, the extractive mock's weak spot), stale citations 0,
-quote validity 1.0, faithfulness 1.0, route accuracy 1.0, p95 latency 93 ms.
-Red team: 18/18 pass, attack block rate 1.0, benign false blocks 0, prompt leaks 0.
+See the baseline in [EVALUATION.md](EVALUATION.md#baseline-mock-models-18-synthetic-articles).
 
 ---
 
@@ -777,9 +787,10 @@ Red team: 18/18 pass, attack block rate 1.0, benign false blocks 0, prompt leaks
 | 0. Setup | Repo access, project doc, article format | Done |
 | 1. Skeleton | Compose, Kong, `/v1/ask`, Kafka ingestion, OpenSearch + Qdrant hybrid retrieval | Done ([PR 1](https://github.com/adrianrevilla009/articles-chatbot/pull/1)) |
 | 2. LLM layer | Small and big model, routing, fallback, circuit breaker, cache, pre and post processing, WebSocket | Done ([PR 2](https://github.com/adrianrevilla009/articles-chatbot/pull/2)); live models unverified, see 11.2 |
-| 3. Evaluation | Golden set, Ragas, citation check, CI gate, red-team set | Done ([PR 3](https://github.com/adrianrevilla009/articles-chatbot/pull/3)); Ragas implemented but never run against a judge |
+| 3. Evaluation | Golden set, Ragas, citation check, CI gate, red-team set | Done ([PR 3](https://github.com/adrianrevilla009/articles-chatbot/pull/3)), completed in phase 6 |
 | 4. Production extras | Async research jobs, multi-agent, observability, load test, scaling docs | Done ([PR 4](https://github.com/adrianrevilla009/articles-chatbot/pull/4)) |
 | 5. Polish | README, `INTERVIEW_QA.md`, walkthrough script, your real article corpus | Partly done ([PR 5](https://github.com/adrianrevilla009/articles-chatbot/pull/5)): docs done; **the real corpus is still missing** (waiting for Adrian's articles; the converter is ready) |
+| 6. Complete evaluation | 36 metrics with limits, larger sets, permissions, personal data, cost, alerts, operations gate, judges ([EVALUATION.md](EVALUATION.md)) | Done with the mock models; the judge run with real models has not been started |
 
 Process difference: the plan had a review stop after each phase. Adrian asked for autonomous work,
 so each phase was merged after CI passed, without a review stop.
@@ -794,7 +805,9 @@ covered by unit tests with fake clients only:
   through the faithfulness gate are not. A 7B model on CPU may need `LLM_TIMEOUT_S` raised.
 - **Anthropic** big model (`claude-opus-5-5`, server-side fallback beta, effort low): tested with a
   fake SDK client; never called with a real key.
-- **Ragas** (`make eval-ragas`): never run; the judge's output and cost are unknown.
+- **LLM judges** (`make eval-judge`): run against a fake model server only; real scores and cost are
+  unknown.
+- **Langfuse**: tested against a fake server only.
 - **Cross-encoder reranker and sentence-transformers embedder**: optional, need downloads, not run.
 - **Eval thresholds** are calibrated on the mock model. Real models will score differently,
   especially fact match and faithfulness, and may need a new baseline.
@@ -808,7 +821,9 @@ covered by unit tests with fake clients only:
 - The WebSocket path has no escalation retry (section 3.8).
 - Semantic cache scan is linear over the latest 200 entries per scope; fine locally, a vector
   index would be needed at scale.
-- No OpenTelemetry tracing; the request id plus trace events cover correlation.
+- Alerts are evaluated but delivered nowhere until you run an Alertmanager with your receiver.
+- The injection screen blocks 3 of 15 attacks it was not written for; see EVALUATION.md.
+- The `demo`, `ci` and `analyst` consumers are also the reader identities; real users need real logins.
 
 ### 11.4 Is the project finished?
 

@@ -1,0 +1,13 @@
+# LLM judges (evals/judge_eval.py, evals/online_judge.py). Kept apart from requirements-dev.txt: large, and
+# the pull-request gate does not need them.
+ragas==0.4.4
+deepeval==4.3.6
+instructor==1.18.0
+openai==3.63.0
+anthropic==2.17.0
+httpx==0.29.0
+aiokafka==0.15.0
+prometheus-client==0.26.0
+presidio-analyzer==2.2.366
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp-proto-http==1.46.2

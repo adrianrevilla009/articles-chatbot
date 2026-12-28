@@ -4,6 +4,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -14,7 +17,15 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
       - run: python scripts/validate_articles.py data/articles
+      # Includes the whole golden, red-team and permission gate over in-memory stores (test_eval_gate.py).
       - run: python -m pytest tests/unit -q
+
+  alert-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check and test the Prometheus rules
+        run: make test-rules
 
   stack:
     runs-on: ubuntu-latest
@@ -25,10 +36,15 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
       - run: make up
+      - run: make observability   # before ingestion, so Prometheus sees every counter from the start
       - run: make ingest
       - run: make test-integration
-      - name: Evaluation gate (golden + red-team sets)
+      - name: Evaluation gate (retrieval, answers, red team, permissions)
         run: python -m evals.run_eval
+      - name: Load test (latency, first token, errors)
+        run: SMOKE=1 make loadtest
+      - name: Operations gate (Prometheus)
+        run: python -m evals.ops_check --signals
       - if: always()
         uses: actions/upload-artifact@v4
         with:
