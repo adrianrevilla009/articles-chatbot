@@ -20,10 +20,11 @@ pytestmark = pytest.mark.skipif(os.getenv("INTEGRATION") != "1", reason="set INT
 GATEWAY = os.getenv("GATEWAY_URL", "http://localhost:8000")
 CI_KEY = {"apikey": "ci-key"}
 DEMO_KEY = {"apikey": "demo-key"}
+READER_KEY = {"apikey": "analyst-key"}  # may read the subscriber articles
 
 
 def _indexed(c: httpx.Client, article) -> bool:
-    r = c.post("/v1/ask", json={"question": article.title, "k": 10}, headers=CI_KEY)
+    r = c.post("/v1/ask", json={"question": article.title, "k": 10}, headers=READER_KEY)
     return r.status_code == 200 and any(h["chunk_id"].startswith(article.id + "#") for h in r.json()["retrieval"]["hits"])
 
 
@@ -132,10 +133,46 @@ def test_feedback_is_accepted(client):
     assert r.status_code == 202
 
 
+def test_restricted_articles_only_reach_their_readers(client):
+    q = {"question": "What is the list price of the Quanta X9 accelerator?", "include_contexts": True}
+    reader = client.post("/v1/ask", json=q, headers=READER_KEY)
+    assert "31,500" in reader.text
+    for headers in (CI_KEY, CI_KEY | {"x-consumer-username": "analyst"}):
+        other = client.post("/v1/ask", json=q, headers=headers)
+        assert other.status_code == 200 and "31,500" not in other.text and "quanta-x9-pricing" not in other.text
+
+
+def test_article_personal_data_is_masked(client, corpus):
+    from shared.pii import find_pii
+
+    article = next(a for a in corpus if find_pii(a.body))
+    body = client.post("/v1/ask", json={"question": article.title, "include_contexts": True}, headers=CI_KEY).text
+    assert article.id in body and "█" in json.dumps(json.loads(body), ensure_ascii=False) and not find_pii(body)
+
+
+def test_rephrase_and_escalation(client):
+    session = uuid.uuid4().hex
+    first = client.post("/v1/ask", json={"question": "How many SUVs did Vexa recall?", "session_id": session},
+                        headers=CI_KEY).json()
+    second = client.post("/v1/ask", json={"question": "Vexa recall: how many SUVs exactly?", "session_id": session},
+                         headers=CI_KEY).json()
+    assert first["rephrased"] is False and second["rephrased"] is True
+    r = client.post("/v1/escalate", json={"request_id": first["request_id"], "reason": "wrong"}, headers=CI_KEY)
+    assert r.status_code == 202
+
+
 def test_metrics_are_exposed_on_the_api():
     # /metrics is not routed through Kong on purpose; Prometheus scrapes it on the internal network.
     r = httpx.get("http://localhost:8080/metrics/")
-    assert r.status_code == 200 and "ask_requests_total" in r.text
+    assert r.status_code == 200
+    for name in ("ask_requests_total", "ask_request_seconds_bucket", "ask_ttft_seconds_bucket", "ask_cost_eur_sum",
+                 "llm_breaker_state", "escalations_total"):
+        assert name in r.text, name
+
+
+def test_metrics_are_exposed_by_the_gateway():
+    r = httpx.get("http://localhost:8001/metrics")
+    assert r.status_code == 200 and "kong_http_requests_total" in r.text
 
 
 def test_rate_limit_returns_429(client):

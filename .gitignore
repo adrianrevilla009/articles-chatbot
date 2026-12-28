@@ -7,4 +7,5 @@
 __pycache__/
 data/raw/
 evals/report.json
-evals/ragas_report.json
+evals/judge_report.json
+evals/judge_labels.csv

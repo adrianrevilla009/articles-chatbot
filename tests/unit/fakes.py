@@ -47,9 +47,11 @@ class FakeOpenSearch(_Base):
                 scored.append({**{k: v for k, v in d.items() if k != "_vec"}, "score": float(s)})
         return sorted(scored, key=lambda x: (-x["score"], x["chunk_id"]))[:size]
 
-    async def superseded_by(self, article_ids):
+    async def superseded_by(self, article_ids, access):
         out: dict[str, set] = {}
         for d in self.docs.values():
+            if not set(access) & set(d["access"]):
+                continue
             for old in d.get("supersedes", []):
                 if old in article_ids:
                     out.setdefault(old, set()).add(d["article_id"])

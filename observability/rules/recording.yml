@@ -1,0 +1,85 @@
+# The operations metrics of docs/EVALUATION.md, computed once and used by the alerts (alerts.yml), the
+# dashboard and the CI check (evals/ops_check.py). Each limit is in alerts.yml.
+# Ratios are over a time window; "no traffic" gives NaN, never 0, so silence does not look healthy.
+groups:
+  - name: operations
+    interval: 10s
+    rules:
+      - record: ask:request_seconds:p50
+        expr: histogram_quantile(0.5, sum by (le) (rate(ask_request_seconds_bucket[10m])))
+      - record: ask:request_seconds:p95
+        expr: histogram_quantile(0.95, sum by (le) (rate(ask_request_seconds_bucket[10m])))
+      - record: ask:ttft_seconds:p95
+        expr: histogram_quantile(0.95, sum by (le) (rate(ask_ttft_seconds_bucket[10m])))
+      # Measured at the gateway, so an API that is down counts as well.
+      - record: gateway:requests:increase10m
+        expr: sum(increase(kong_http_requests_total[10m]))
+      - record: gateway:errors:ratio
+        expr: (sum(increase(kong_http_requests_total{code=~"5.."}[10m])) or vector(0)) / gateway:requests:increase10m
+      - record: ask:finished:increase10m
+        expr: sum(increase(ask_finished_total[10m]))
+      # Model and search timeouts seen by the API, plus requests the gateway gave up on.
+      - record: ask:timeouts:ratio
+        expr: >
+          (sum(increase(ask_timeouts_total[10m])) + (sum(increase(kong_http_requests_total{code="504"}[10m])) or vector(0)))
+          / ask:finished:increase10m
+      - record: ask:generations:increase10m
+        expr: sum(increase(ask_generations_total[10m]))
+      - record: ask:fallbacks:ratio
+        expr: sum(increase(ask_fallbacks_total[10m])) / ask:generations:increase10m
+
+  - name: cost
+    interval: 10s
+    rules:
+      # Per question that needed a model. Cached answers are left out: they would hide an expensive prompt.
+      - record: ask:cost_eur:mean
+        expr: sum(increase(ask_cost_eur_sum[1h])) / sum(increase(ask_cost_eur_count[1h]))
+      - record: ask:tokens:mean
+        expr: sum(increase(ask_tokens_sum[1h])) / sum(increase(ask_tokens_count[1h]))
+      # Evaluation runs switch the cache off (cache="bypass") and do not count.
+      - record: ask:cacheable:increase1h
+        expr: sum(increase(ask_requests_total{cache!="bypass"}[1h]))
+      - record: ask:cache_hits:ratio
+        expr: (sum(increase(ask_requests_total{cache=~"exact|semantic"}[1h])) or vector(0)) / ask:cacheable:increase1h
+
+  - name: users
+    interval: 10s
+    rules:
+      - record: ask:ratings:increase1d
+        expr: sum(increase(feedback_total{rating=~"up|down"}[1d]))
+      - record: ask:thumbs_up:ratio
+        expr: sum(increase(feedback_total{rating="up"}[1d])) / ask:ratings:increase1d
+      - record: ask:questions:increase1d
+        expr: sum(increase(ask_requests_total{cache!="bypass"}[1d]))
+      - record: ask:no_answer:ratio
+        expr: >
+          (sum(increase(ask_requests_total{cache!="bypass",mode!="generated"}[1d])) or vector(0))
+          / ask:questions:increase1d
+      - record: ask:session_questions:increase1d
+        expr: sum(increase(ask_session_questions_total[1d]))
+      - record: ask:rephrased:ratio
+        expr: sum(increase(ask_rephrased_total[1d])) / ask:session_questions:increase1d
+      - record: ask:escalations:ratio
+        expr: sum(increase(escalations_total[1d])) / ask:questions:increase1d
+
+  - name: quality
+    interval: 10s
+    rules:
+      - record: ask:faithfulness:mean
+        expr: sum(increase(ask_faithfulness_sum[1h])) / sum(increase(ask_faithfulness_count[1h]))
+      - record: ask:invalid_citations:ratio
+        expr: sum(increase(ask_invalid_citations_total[1h])) / sum(increase(ask_generations_total[1h]))
+      - record: ask:blocked:ratio
+        expr: sum(increase(ask_finished_total{outcome="blocked"}[1h])) / sum(increase(ask_finished_total[1h]))
+      - record: judge:score:mean
+        expr: sum by (metric) (increase(online_judge_score_sum[1d])) / sum by (metric) (increase(online_judge_score_count[1d]))
+
+  - name: data
+    interval: 10s
+    rules:
+      - record: ingest:messages:increase1h
+        expr: sum(increase(ingest_messages_total[1h]))
+      - record: ingest:parsing_failures:ratio
+        expr: sum(increase(ingest_messages_total{result="invalid"}[1h])) / ingest:messages:increase1h
+      - record: ingest:searchable_seconds:p95
+        expr: histogram_quantile(0.95, sum by (le) (rate(ingest_searchable_seconds_bucket[1h])))

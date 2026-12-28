@@ -1,0 +1,193 @@
+# Every production limit of docs/EVALUATION.md as an alert. Tests: observability/tests/alerts_test.yml.
+#   severity page    someone should look now
+#   severity ticket  look during working hours
+# The "and ... >= n" parts are a minimum of traffic: one slow request at night is not an incident.
+# The limits are starting points. Tune them once a week of real traffic is available as a baseline.
+groups:
+  - name: operations
+    rules:
+      - alert: LatencyP50High
+        expr: ask:request_seconds:p50 > 3 and ask:finished:increase10m >= 20
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Half of the answers take longer than {{ $value | humanizeDuration }} (limit 3 s)"
+          action: "Dashboard, 'p95 latency by stage': the slow stage is usually generate. Check the model provider."
+      - alert: LatencyP95High
+        expr: ask:request_seconds:p95 > 6 and ask:finished:increase10m >= 20
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "p95 latency is {{ $value | humanizeDuration }} (limit 6 s)"
+          action: "Dashboard, 'p95 latency by stage'. A local model on a CPU will always be over this limit."
+      - alert: TimeToFirstTokenHigh
+        expr: ask:ttft_seconds:p95 > 1.5 and sum(increase(ask_ttft_seconds_count[10m])) >= 20
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "p95 time to first token is {{ $value | humanizeDuration }} (limit 1.5 s)"
+          action: "Compare retrieval time with the model's own first-token time in the traces."
+      - alert: ErrorRateHigh
+        expr: gateway:errors:ratio > 0.01 and gateway:requests:increase10m >= 50
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests end in a 5xx (limit 1%)"
+          action: "docker compose logs api retrieval; GET /v1/status shows models and breakers."
+      - alert: TimeoutRateHigh
+        expr: ask:timeouts:ratio > 0.01 and ask:finished:increase10m >= 50
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions hit a timeout (limit 1%)"
+          action: "Raise LLM_TIMEOUT_S only if the model is healthy and just slow; otherwise use a smaller model."
+      - alert: FallbackRateHigh
+        expr: ask:fallbacks:ratio > 0.05 and ask:generations:increase10m >= 20
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions were not answered by their first-choice model (limit 5%)"
+          action: "The attempts in the traces topic say why: error, timeout, refused, circuit_open or not_configured."
+      - alert: CircuitBreakerOpen
+        expr: llm_breaker_state == 2
+        labels: {severity: page}
+        annotations:
+          summary: "The circuit breaker of model slot {{ $labels.slot }} is open"
+          action: "The provider failed several times in a row and is not called for now. Check key, quota and status page."
+      - alert: ServiceDown
+        expr: up{job!="judge"} == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Prometheus cannot reach {{ $labels.job }}"
+          action: "docker compose ps; docker compose logs {{ $labels.job }}"
+
+  - name: cost
+    rules:
+      - alert: CostPerRequestHigh
+        expr: ask:cost_eur:mean > 0.02 and sum(increase(ask_cost_eur_count[1h])) >= 20
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "A generated answer costs {{ $value | printf \"%.4f\" }} EUR on average (limit 0.02)"
+          action: "Check the share of the big route, the escalations and the prompt size."
+      - alert: TokensPerRequestUp
+        expr: ask:tokens:mean / (ask:tokens:mean offset 1d) > 1.2 and sum(increase(ask_tokens_count[1h])) >= 20
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Tokens per question are {{ $value | printf \"%.2f\" }} times those of yesterday (limit 1.2)"
+          action: "Look for a prompt, chunk-size, k or model change in the last day."
+      - alert: ModelPriceUnknown
+        expr: increase(ask_cost_unknown_total[1h]) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "A model without a configured price is answering, so the cost metrics are too low"
+          action: "Add it to MODEL_PRICES_USD."
+      - alert: CacheHitRateLow
+        expr: ask:cache_hits:ratio < 0.2 and ask:cacheable:increase1h >= 100
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of the questions are served from the cache (limit 20%)"
+          action: "Every ingested article clears the cache: ingest in batches. Is Redis up (GET /v1/status)?"
+
+  - name: users
+    rules:
+      - alert: ThumbsUpLow
+        expr: ask:thumbs_up:ratio < 0.8 and ask:ratings:increase1d >= 20
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of the ratings are thumbs up (limit 80%)"
+          action: "Read the comments in the feedback topic, and add the failing questions to evals/golden.jsonl."
+      - alert: NoAnswerRateHigh
+        expr: ask:no_answer:ratio > 0.15 and ask:questions:increase1d >= 50
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions get no answer (limit 15%)"
+          action: "Split by mode: no_sources and abstained point to missing articles, degraded to failing models."
+      - alert: RephraseRateHigh
+        expr: ask:rephrased:ratio > 0.2 and ask:session_questions:increase1d >= 50
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions repeat the previous one (limit 20%)"
+          action: "Do the monthly manual check in docs/EVALUATION.md on these sessions."
+      - alert: EscalationRateHigh
+        expr: ask:escalations:ratio > 0.1 and ask:questions:increase1d >= 50
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions are passed to a person (limit 10%)"
+          action: "Group the reasons in the escalations topic."
+
+  - name: quality
+    rules:
+      - alert: PiiLeak
+        expr: increase(pii_leaks_total[15m]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "A finished answer contained personal data (it was covered before sending)"
+          action: "The model invented it or the source mask missed it. Find the request in the logs, add it to the red team."
+      - alert: FaithfulnessLow
+        expr: ask:faithfulness:mean < 0.9 and sum(increase(ask_faithfulness_count[1h])) >= 20
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Mean faithfulness of live answers is {{ $value | printf \"%.2f\" }} (limit 0.90)"
+          action: "Did a model or prompt change? Run make eval and make eval-judge."
+      - alert: InvalidCitations
+        expr: ask:invalid_citations:ratio > 0.01 and sum(increase(ask_generations_total[1h])) >= 20
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the generated answers cited a source that does not exist"
+          action: "These answers were rejected, users did not see them. The model ignores the citation format."
+      - alert: BlockedRequestsHigh
+        expr: ask:blocked:ratio > 0.02 and sum(increase(ask_finished_total[1h])) >= 50
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the questions are blocked as prompt injection"
+          action: "An attack, or good questions blocked by mistake (limit 2%). Read a sample and add mistakes to the red team."
+      - alert: JudgeFaithfulnessLow
+        expr: judge:score:mean{metric="faithfulness"} < 0.9 and on () sum(increase(online_judge_score_count{metric="faithfulness"}[1d])) >= 20
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "The online judge rates faithfulness {{ $value | printf \"%.2f\" }} (limit 0.90)"
+          action: "Read the low-scoring traces, then run make eval-judge."
+      - alert: JudgeRelevancyLow
+        expr: judge:score:mean{metric="answer_relevancy"} < 0.85 and on () sum(increase(online_judge_score_count{metric="answer_relevancy"}[1d])) >= 20
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "The online judge rates answer relevancy {{ $value | printf \"%.2f\" }} (limit 0.85)"
+          action: "Read the low-scoring traces, then run make eval-judge."
+
+  - name: data
+    rules:
+      - alert: ParsingFailuresHigh
+        expr: ingest:parsing_failures:ratio > 0.01 and ingest:messages:increase1h >= 20
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the articles are invalid (limit 1%)"
+          action: "The articles.dlq topic holds each one with its error."
+      # At least 3 in an hour, and three times the hourly mean of the day before.
+      - alert: QuarantinedDocumentsSpike
+        expr: >
+          increase(ingest_quarantined_documents_total[1h]) >= 3
+          unless increase(ingest_quarantined_documents_total[1h])
+          <= 3 * (increase(ingest_quarantined_documents_total[1d] offset 1h) / 24)
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} documents with injection text arrived in one hour"
+          action: "Review them in the articles.quarantine topic. Their chunks never reach a model, but a source may be compromised."
+      - alert: SlowToSearchable
+        expr: ingest:searchable_seconds:p95 > 3600
+        labels: {severity: ticket}
+        annotations:
+          summary: "New articles take {{ $value | humanizeDuration }} to become searchable (limit 1 h)"
+          action: "The worker is behind: check its logs, or run more than one."

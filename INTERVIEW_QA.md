@@ -86,7 +86,8 @@ characters), low effort on the hosted model, and the gate escalating only failed
 Three layers. Every answer: citations must point at given sources, quotes must be verbatim (their
 offsets are computed and re-checkable), and each sentence must be supported by the cited text
 (`postprocess.py`). Every change: the golden set with deterministic metrics gates CI. On demand:
-Ragas faithfulness and context relevance with an LLM judge, compared with the cheap gate.
+Ragas and DeepEval with an LLM judge, also on a sample of live answers. After the deploy: an alert for
+every limit.
 
 **Why is the CI gate deterministic?**
 A gate that flaps gets ignored or disabled. Exact metrics (quote at its offsets, stale citation,
@@ -94,13 +95,14 @@ expected article cited, attack blocked) cannot flap. LLM judges are useful but n
 so they inform decisions instead of blocking merges.
 
 **What is in the golden set and how did you build it?**
-25 questions across lookup, reasoning, stale, filter and abstain, each with expected articles,
-acceptable facts, stale articles that must not be cited, and the expected route
+79 questions across lookup, reasoning, stale, filter, multi-article, unrelated and near miss, each with
+expected articles, acceptable facts, key points, a reference answer, stale articles that must not be cited, and the expected route
 (`evals/golden.jsonl`). It is written against a synthetic corpus so the expected answers are known
 exactly. With real traffic, new items come from degraded and low-rated traces.
 
 **How do you measure retrieval separately from generation?**
-Retrieval hit rate and MRR on the expected articles, before any model is involved. If those drop,
+Recall@20 before the reranker, then recall@5, precision@5, MRR and nDCG@5 after it, before any model is
+involved. High recall@20 with low recall@5 means the reranker is the problem. If those drop,
 generation metrics are not worth reading.
 
 **What did the evaluation catch?**
@@ -109,8 +111,23 @@ an article was quoted back. Both were fixed (tighter rules, quarantining chunks 
 patterns) and are now regression tests. `docs/EVALUATION.md` has the details.
 
 **How do you evaluate abstention?**
-Two golden questions have no answer in the corpus. The correct outcome is `abstained` or
-`no_sources` with no citations; anything else counts as a wrong answer.
+With its own limit (at least 90%), so good answers cannot hide it. 12 unrelated questions must end as
+`abstained` or `no_sources` without citations. 8 near misses ask for a fact no article has about a company
+that is covered; only a model that reads can pass those, so they are gated in the run with real models.
+
+**Who judges the judge?**
+A person labels at least 30 verdicts in a spreadsheet; agreement must be 85%, and Cohen's kappa shows
+whether that is more than luck.
+
+**What do you alert on in production?**
+Latency p95, first token, errors, timeouts, fallbacks, open breaker, cost, tokens against yesterday, cache
+hits, thumbs, no answer, rephrased, escalations, faithfulness, personal data, parsing failures, quarantine
+and time until searchable. Each alert has a minimum of traffic, an action, and a test.
+
+**How do you test permissions?**
+Seven facts of restricted articles, asked by someone without access after a reader has cached the answer,
+without cache, and with a forged identity. A control checks that the reader does find them. The filter runs
+inside both stores, so later stages cannot leak what they never see.
 
 **How would you evaluate with real models whose output varies?**
 Keep the deterministic gate (it still applies), add Ragas runs on a fixed sample, run each
@@ -125,8 +142,8 @@ with a system prompt that says they are data. The red-team set measures attack b
 false-block rate on benign questions that use trigger words.
 
 **What happens to PII?**
-It is scrubbed before anything else (email, phone, card numbers with a Luhn check, IBAN, IP), so it
-never reaches the cache, logs, trace events or a hosted model. The response says which types were
+Presidio finds it before anything else runs (email, phone, card, IBAN, IP, national ids), so it never
+reaches the cache, logs, trace events or a hosted model. The response says which types were
 redacted.
 
 ## Operations and scale

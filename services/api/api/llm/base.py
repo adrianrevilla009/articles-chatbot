@@ -44,6 +44,19 @@ class Generation:
     usage: dict[str, int] = field(default_factory=dict)
 
 
+class UsageToken(str):
+    """Last item of a provider's stream: no text, but the token usage and the model that answered.
+    An empty string, so joining a stream still gives exactly the answer.
+    """
+    usage: dict[str, int]
+    model: str
+
+    def __new__(cls, usage: dict[str, int], model: str) -> UsageToken:
+        self = super().__new__(cls, "")
+        self.usage, self.model = usage, model
+        return self
+
+
 class LLMError(Exception):
     """Base class. Anything else raised by a provider is treated the same way."""
 
@@ -66,7 +79,9 @@ class LLM(Protocol):
 
     async def generate(self, question: str, sources: list[Source]) -> Generation: ...
 
-    def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]: ...
+    def stream(self, question: str, sources: list[Source]) -> AsyncIterator[str]:
+        """Yield the answer piece by piece, then one UsageToken."""
+        ...
 
     async def complete(self, system: str, user: str) -> Generation:
         """Free-form completion for agents (planner). Not citation-checked by itself."""

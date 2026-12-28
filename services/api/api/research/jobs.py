@@ -16,9 +16,11 @@ class JobStore:
     def __init__(self, redis):
         self.r = redis
 
-    async def create(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Create a queued job with a new random id and return it."""
-        job = {"job_id": uuid.uuid4().hex, "status": "queued", "created_at": time.time(), "params": params,
+    async def create(self, params: dict[str, Any], consumer: str | None = None) -> dict[str, Any]:
+        """Create a queued job with a new random id and return it. ``consumer`` owns the job: the
+        worker answers with that consumer's permissions.
+        """
+        job = {"job_id": uuid.uuid4().hex, "status": "queued", "created_at": time.time(), "params": params, "consumer": consumer,
                "steps": [], "result": None, "error": None}
         await self._save(job)
         return job

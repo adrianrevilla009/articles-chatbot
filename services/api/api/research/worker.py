@@ -13,10 +13,12 @@ import json
 import logging
 import os
 import signal
+from collections.abc import Callable
 
 import httpx
 from aiokafka import AIOKafkaConsumer
 
+from api.access import CONSUMER_HEADER, groups_for
 from api.app import router_from_env
 from api.events import TOPIC_RESEARCH
 from api.observability import RESEARCH_JOBS, setup_logging
@@ -26,25 +28,31 @@ from api.research.workflow import ResearchWorkflow
 log = logging.getLogger("api.research.worker")
 
 
-def http_fns(api: httpx.AsyncClient, retrieval: httpx.AsyncClient):
+def http_fns(api: httpx.AsyncClient, retrieval: httpx.AsyncClient, consumer: str | None):
     """Build the two functions the workflow needs, backed by HTTP calls: ``ask`` (the API's /v1/ask,
-    with contexts) and ``search`` (the retrieval service).
+    with contexts) and ``search`` (the retrieval service). Both act as ``consumer``, so a brief can
+    only use articles its owner may read.
     """
+    headers = {CONSUMER_HEADER: consumer} if consumer else {}
+
     async def ask(question: str, filters: dict) -> dict:
-        r = await api.post("/v1/ask", json={"question": question, "include_contexts": True, "filters": filters})
+        r = await api.post("/v1/ask", json={"question": question, "include_contexts": True, "filters": filters},
+                           headers=headers)
         if r.status_code != 200:
             return {"mode": f"http_{r.status_code}", "citations": []}
         return r.json()
 
     async def search(query: str, k: int, filters: dict) -> list[dict]:
-        r = await retrieval.post("/v1/search", json={"query": query, "k": k, "filters": filters})
+        r = await retrieval.post("/v1/search", json={"query": query, "k": k, "filters": filters,
+                                                      "access": groups_for(consumer)})
         r.raise_for_status()
         return r.json()["hits"]
 
     return ask, search
 
 
-async def handle(job_id: str, store: JobStore, workflow: ResearchWorkflow) -> None:
+async def handle(job_id: str, store: JobStore,
+                 make_workflow: Callable[[str | None], ResearchWorkflow]) -> None:
     """Run one job and record its progress and result. Skips jobs that expired or already finished,
     because Kafka can deliver a message twice.
     """
@@ -58,7 +66,7 @@ async def handle(job_id: str, store: JobStore, workflow: ResearchWorkflow) -> No
 
     p = job["params"]
     try:
-        result = await workflow.run(p["topic"], p.get("max_subquestions", 4), p.get("filters"), progress)
+        result = await make_workflow(job.get("consumer")).run(p["topic"], p.get("max_subquestions", 4), p.get("filters"), progress)
     except Exception as e:  # noqa: BLE001
         log.exception("research job %s failed", job_id)
         await store.update(job_id, status="failed", error=repr(e))
@@ -75,8 +83,12 @@ async def run() -> None:
     store = JobStore(aioredis.from_url(os.environ["REDIS_URL"]))
     api = httpx.AsyncClient(base_url=os.getenv("API_URL", "http://api:8000"), timeout=300.0)
     retrieval = httpx.AsyncClient(base_url=os.getenv("RETRIEVAL_URL", "http://retrieval:8001"), timeout=30.0)
-    workflow = ResearchWorkflow(router_from_env(), *http_fns(api, retrieval),
+    router = router_from_env()  # shared by all jobs, so breaker state survives between them
+
+    def make_workflow(consumer: str | None) -> ResearchWorkflow:
+        return ResearchWorkflow(router, *http_fns(api, retrieval, consumer),
                                 concurrency=int(os.getenv("RESEARCH_CONCURRENCY", "2")))
+
     consumer = AIOKafkaConsumer(TOPIC_RESEARCH, bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP", "redpanda:9092"),
                                 group_id="research-worker", enable_auto_commit=False, auto_offset_reset="earliest")
     await consumer.start()
@@ -89,7 +101,7 @@ async def run() -> None:
             batches = await consumer.getmany(timeout_ms=1000, max_records=1)
             for msgs in batches.values():
                 for msg in msgs:
-                    await handle(json.loads(msg.value)["job_id"], store, workflow)
+                    await handle(json.loads(msg.value)["job_id"], store, make_workflow)
             if batches:
                 await consumer.commit()
     finally:

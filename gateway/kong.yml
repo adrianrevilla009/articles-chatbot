@@ -7,8 +7,10 @@ services:
   - name: api
     url: http://api:8000
     connect_timeout: 2000
-    read_timeout: 30000
-    write_timeout: 30000
+    # Longer than LLM_TIMEOUT_S (90 s, 120 s in .env.example), or Kong would answer 504 while a local
+    # model on a CPU is still writing.
+    read_timeout: 130000
+    write_timeout: 130000
     retries: 1
     routes:
       - name: ask
@@ -42,6 +44,13 @@ services:
         plugins:
           - name: key-auth
             config: {key_names: [apikey], hide_credentials: true}
+      - name: escalate
+        paths: ["/v1/escalate"]
+        methods: ["POST"]
+        strip_path: false
+        plugins:
+          - name: key-auth
+            config: {key_names: [apikey], hide_credentials: true}
       - name: status
         paths: ["/v1/status"]
         methods: ["GET"]
@@ -65,6 +74,13 @@ plugins:
   - name: request-size-limiting
     config: {allowed_payload_size: 16, size_unit: kilobytes}
 
+  # Status codes as the client sees them, including errors Kong itself returns (502, 504).
+  # Scraped on the admin port: http://kong:8001/metrics
+  - name: prometheus
+    config: {status_code_metrics: true, latency_metrics: true}
+
+# The consumer name is also the identity for article permissions: Kong sends it to the API as
+# X-Consumer-Username and the API maps it to reader groups (ACCESS_GROUPS, services/api/api/access.py).
 consumers:
   # Development keys only. Rotate them (or move them to a vault) before exposing the gateway.
   - username: demo
@@ -75,6 +91,13 @@ consumers:
         # `local` keeps counters in each Kong node's memory: exact for one node, approximate
         # when scaled out (use `redis` policy then). Low limits make the 429 easy to demo.
         config: {second: 5, minute: 60, policy: local, limit_by: consumer}
+  - username: analyst
+    # Reads subscriber-only articles as well as public ones.
+    keyauth_credentials:
+      - key: analyst-key
+    plugins:
+      - name: rate-limiting
+        config: {second: 50, minute: 3000, policy: local, limit_by: consumer}
   - username: ci
     keyauth_credentials:
       - key: ci-key

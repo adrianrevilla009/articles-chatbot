@@ -17,7 +17,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from api.breaker import CircuitBreaker
-from api.llm.base import LLM, Generation, ProviderRefused, Source
+from api.llm.base import LLM, Generation, ProviderRefused, Source, UsageToken
+from api.pricing import cost_eur
 
 log = logging.getLogger("api.router")
 
@@ -74,6 +75,14 @@ class ModelRouter:
         self.breakers[slot].record_failure()
         return "timeout" if isinstance(e, asyncio.TimeoutError) else "error"
 
+    @staticmethod
+    def _ok(slot: str, model: LLM, answered_by: str, usage: dict[str, int]) -> dict:
+        """The ``attempts`` entry of a successful call. Priced by the model that actually answered:
+        a provider can serve a request with its own fallback model.
+        """
+        return {"slot": slot, "model": model.name, "outcome": "ok", "usage": usage,
+                "cost_eur": cost_eur(answered_by, usage)}
+
     async def generate(self, question: str, sources: list[Source], route: str,
                        exclude: set[str] = frozenset()) -> RouteResult:
         """Answer from sources using the first model in the route's chain that succeeds. ``exclude``
@@ -104,7 +113,7 @@ class ModelRouter:
                 attempts.append({"slot": slot, "model": model.name, "outcome": outcome})
                 continue
             self.breakers[slot].record_success()
-            attempts.append({"slot": slot, "model": model.name, "outcome": "ok"})
+            attempts.append(self._ok(slot, model, gen.model, gen.usage))
             return RouteResult(gen, route, attempts)
         raise AllModelsFailed(attempts)
 
@@ -116,16 +125,23 @@ class ModelRouter:
             if reason := self._skip_reason(slot, model):
                 attempts.append({"slot": slot, "model": model.name, "outcome": reason})
                 continue
+            answered_by, usage = model.name, {}
             sent = False  # becomes True once the first token has gone to the client
             try:
                 # Wait (with the timeout) only for the first token. That is when we find out whether
                 # this model works; after it, tokens are passed through as they arrive.
                 agen = model.stream(question, sources).__aiter__()
                 first = await asyncio.wait_for(agen.__anext__(), self.timeout_s)
-                sent = True
-                yield model.name, first
+                if isinstance(first, UsageToken):  # the model answered with nothing at all
+                    answered_by, usage = first.model, first.usage
+                else:
+                    sent = True
+                    yield model.name, first
                 async for tok in agen:
-                    yield model.name, tok
+                    if isinstance(tok, UsageToken):
+                        answered_by, usage = tok.model, tok.usage
+                    else:
+                        yield model.name, tok
             except StopAsyncIteration:
                 pass
             except Exception as e:  # noqa: BLE001
@@ -136,7 +152,7 @@ class ModelRouter:
                     raise AllModelsFailed(attempts) from e
                 continue
             self.breakers[slot].record_success()
-            attempts.append({"slot": slot, "model": model.name, "outcome": "ok"})
+            attempts.append(self._ok(slot, model, answered_by, usage))
             return
         raise AllModelsFailed(attempts)
 

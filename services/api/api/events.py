@@ -4,6 +4,8 @@ Topics (created by the `topics` service in Compose):
     traces          one event per /v1/ask request (stages, models, outcome). For offline analysis
                     and for mining new golden-set items from real traffic.
     feedback        user ratings from POST /v1/feedback, keyed by request id
+    escalations     questions a user passed to a person, for the support queue
+    eval.samples    a sample of answers with their contexts, for the online LLM judge (off by default)
     research.jobs   async research requests, consumed by the research worker
 
 Publishing traces is fire-and-forget: a broker outage must never fail a user request.
@@ -19,6 +21,8 @@ log = logging.getLogger("api.events")
 
 TOPIC_TRACES = os.getenv("TOPIC_TRACES", "traces")
 TOPIC_FEEDBACK = os.getenv("TOPIC_FEEDBACK", "feedback")
+TOPIC_ESCALATIONS = os.getenv("TOPIC_ESCALATIONS", "escalations")
+TOPIC_SAMPLES = os.getenv("TOPIC_SAMPLES", "eval.samples")
 TOPIC_RESEARCH = os.getenv("TOPIC_RESEARCH", "research.jobs")
 
 

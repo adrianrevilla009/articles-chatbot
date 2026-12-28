@@ -33,3 +33,8 @@ def test_reindexing_replaces_old_chunks(corpus):
     asyncio.run(idx.index(prepare(raw(art), HashingEmbedder(), 2000, 50)))
     assert many > 1 and len(os_.docs) == len(qd.docs) == 1
     assert os_.calls[-2:] == [f"delete:{art.id}", "upsert:1"]
+
+
+def test_suspicious_documents_are_reported(corpus):
+    by_id = {a.id: prepare(raw(a), HashingEmbedder(), 500, 80).suspicious for a in corpus}
+    assert [i for i, rules in by_id.items() if rules] == ["larkspur-bank-fine"]

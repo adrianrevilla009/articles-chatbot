@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
 from shared.article_schema import Article, Chunk
 from shared.chunking import chunk_article
 from shared.embedding import Embedder
+from shared.injection import quarantine_reason
 
 
 class InvalidArticle(Exception):
@@ -20,6 +21,7 @@ class Prepared:
     """An article that passed validation, with its chunks already embedded and ready to index."""
     article: Article
     chunks: list[Chunk]
+    suspicious: dict[str, list[str]] = field(default_factory=dict)  # chunk id -> injection rules it matched
 
 
 def prepare(raw: bytes, embedder: Embedder, max_chars: int, overlap: int) -> Prepared:
@@ -35,7 +37,10 @@ def prepare(raw: bytes, embedder: Embedder, max_chars: int, overlap: int) -> Pre
     vectors = embedder.embed([f"{article.title}\n{c.text}" for c in chunks], "document")
     for c, v in zip(chunks, vectors):
         c.embedding = v
-    return Prepared(article, chunks)
+    # Suspicious chunks are indexed but never reach a model: the API drops them at query time with the
+    # same rules. Here they are reported, so a person can look at the document.
+    suspicious = {c.chunk_id: r for c in chunks if (r := quarantine_reason(c.text))}
+    return Prepared(article, chunks, suspicious)
 
 
 class Indexer:

@@ -5,25 +5,30 @@
 Outcomes (``mode`` in the response):
     generated   an answer that passed the faithfulness gate
     abstained   the model said the sources do not answer the question (passes the gate)
-    no_sources  retrieval found nothing; no model call
+    no_sources  retrieval found nothing, or nothing related enough to the question; no model call
     degraded    every model failed, or the gate failed even after escalating to the big model:
                 the response carries the retrieved sources and no generated summary
 """
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
 from api.cache import AnswerCache
 from api.llm.base import Generation, Source
+from api.observability import PII_LEAKS, PII_REDACTED
 from api.postprocess import check_answer
 from api.preprocess import preprocess, quarantine_reason
 from api.router import AllModelsFailed, ModelRouter
+from api.sessions import RephraseTracker
+from shared.embedding import tokenize
+from shared.pii import mask_pii
 
 Emit = Callable[[dict], Awaitable[None]]
 
@@ -32,6 +37,12 @@ DEGRADED_TEXT = (
     "instead of a summary."
 )
 NO_SOURCES_TEXT = "I could not find this in the available articles."
+
+
+# Hybrid search always returns something, so "found nothing" needs a floor: the best chunk must share at
+# least this part of the question's words. Low on purpose, it only stops questions that have nothing to
+# do with the archive. Lexical, so set it to 0 when users ask in another language than the articles.
+MIN_EVIDENCE = float(os.getenv("MIN_EVIDENCE", "0.25"))
 
 
 class Blocked(Exception):
@@ -53,7 +64,10 @@ class AskInput:
     filters: dict[str, Any]
     request_id: str
     use_cache: bool = True
-    include_contexts: bool = False
+    include_contexts: bool = False  # applied by the app, see run_ask
+    access: list[str] = field(default_factory=lambda: ["public"])  # reader groups, see api/access.py
+    consumer: str | None = None
+    session_id: str | None = None
 
 
 async def _noop(_: dict) -> None:
@@ -63,11 +77,13 @@ async def _noop(_: dict) -> None:
 
 class AskPipeline:
     """Runs one question through every stage. One instance is shared by all requests."""
-    def __init__(self, retrieval: httpx.AsyncClient, router: ModelRouter, cache: AnswerCache, embedder):
+    def __init__(self, retrieval: httpx.AsyncClient, router: ModelRouter, cache: AnswerCache, embedder,
+                 rephrases: RephraseTracker | None = None):
         self.retrieval = retrieval
         self.router = router
         self.cache = cache
         self.embedder = embedder
+        self.rephrases = rephrases or RephraseTracker(None)
 
     async def _retrieve(self, inp: AskInput, question: str) -> dict:
         """Ask the retrieval service for the top chunks, forwarding the request id so logs can be
@@ -76,7 +92,7 @@ class AskPipeline:
         try:
             r = await self.retrieval.post(
                 "/v1/search",
-                json={"query": question, "k": inp.k, "filters": inp.filters},
+                json={"query": question, "k": inp.k, "filters": inp.filters, "access": inp.access},
                 headers={"x-request-id": inp.request_id},
             )
             r.raise_for_status()
@@ -88,6 +104,14 @@ class AskPipeline:
         """Answer one question. Returns a dict shaped like AskResponse. ``emit`` receives progress
         events (WebSocket only); with ``stream_tokens`` the answer is streamed token by token.
         """
+        started = time.perf_counter()
+        out = await self._run(inp, emit, stream_tokens, started)
+        out["usage"] = _usage(out.get("attempts", []))
+        out["timings_ms"]["total"] = _ms(started)
+        return out
+
+    async def _run(self, inp: AskInput, emit: Emit, stream_tokens: bool, started: float) -> dict:
+        """The stages of one question, in order."""
         t: dict[str, float] = {}
         clock = time.perf_counter
 
@@ -105,14 +129,18 @@ class AskPipeline:
         # The question vector is computed once and reused for the cache lookup and the cache store.
         t0 = clock()
         vec = (await asyncio.to_thread(self.embedder.embed, [pre.question], "query"))[0]
+        rephrased = await self.rephrases.check(inp.consumer, inp.session_id, pre.question, vec)
         version = await self.cache.corpus_version()
-        hit = await self.cache.get(pre.question, vec, version, inp.k, inp.filters) if inp.use_cache else None
+        # Reader groups are part of the cache scope: an answer built from restricted articles must
+        # never be served to someone who cannot open them.
+        scope = {**inp.filters, "access": inp.access}
+        hit = await self.cache.get(pre.question, vec, version, inp.k, scope) if inp.use_cache else None
         t["cache"] = _ms(t0)
         await emit({"type": "stage", "stage": "cache", "hit": hit[0] if hit else None})
         if hit:
             kind, cached = hit
             return {**cached, "request_id": inp.request_id, "cache": kind, "preprocess": pre_info,
-                    "timings_ms": t}
+                    "attempts": [], "rephrased": rephrased, "timings_ms": t}
 
         # ---- 3. retrieve: hybrid search in the retrieval service ----------------------------
         t0 = clock()
@@ -124,18 +152,23 @@ class AskPipeline:
         # reach the model. `r := ...` assigns and tests in one step: keep the chunk id when rules matched.
         quarantined = {h["chunk_id"]: r for h in hits if (r := quarantine_reason(h["text"]))}
         hits = [h for h in hits if h["chunk_id"] not in quarantined]
+        # Personal data in the articles is covered before the model, the client or the cache sees it.
+        # The mask keeps the length, so quote offsets into the article body stay right.
+        hits = [_mask_hit(h) for h in hits]
         # Sources are numbered from 1: the model cites them as [1], [2], ...
         sources = [_source(i, h) for i, h in enumerate(hits, 1)]
         retrieval_info = _retrieval_info(found, hits)
         if quarantined:
             retrieval_info["quarantined"] = quarantined
-        base = {"request_id": inp.request_id, "cache": "miss", "preprocess": pre_info,
+        base = {"request_id": inp.request_id, "cache": "miss", "preprocess": pre_info, "rephrased": rephrased,
                 "retrieval": retrieval_info, "timings_ms": t}
-        if inp.include_contexts:
-            base["contexts"] = [{"n": s.n, "chunk_id": s.chunk_id, "text": s.text, "char_start": s.char_start}
-                                for s in sources]
+        # Always kept (and cached), so a cached answer can still serve a request that wants them; the
+        # app drops both unless the client asked with include_contexts.
+        retrieval_info["candidates"] = found["candidates"]
+        base["contexts"] = [{"n": s.n, "chunk_id": s.chunk_id, "text": s.text, "char_start": s.char_start}
+                            for s in sources]
 
-        if not hits:
+        if not hits or _evidence(pre.question, hits) < MIN_EVIDENCE:
             return {**base, "mode": "no_sources", "answer": NO_SOURCES_TEXT, "citations": [], "quotes": [],
                     "model": None, "attempts": [], "postprocess": None}
 
@@ -144,7 +177,7 @@ class AskPipeline:
         attempts: list[dict] = []
         try:
             if stream_tokens:
-                gen = await self._stream(pre.question, sources, pre.route.model, attempts, emit)
+                gen = await self._stream(pre.question, sources, pre.route.model, attempts, emit, t, started)
             else:
                 res = await self.router.generate(pre.question, sources, pre.route.model)
                 gen, attempts = res.generation, res.attempts
@@ -171,7 +204,7 @@ class AskPipeline:
         if not check.passed:
             out = self._degraded(base, hits, attempts, "faithfulness_gate")
             out["postprocess"] = check.summary()
-            out["rejected_answer"] = gen.text
+            out["rejected_answer"] = _final_pii_check(gen.text)
             return out
 
         # ---- 6. success: return only the sources the answer actually cites, and cache it --------
@@ -179,7 +212,7 @@ class AskPipeline:
         out = {
             **base,
             "mode": "abstained" if check.abstained else "generated",
-            "answer": gen.text,
+            "answer": _final_pii_check(gen.text),
             "citations": [_citation(i, h) for i, h in enumerate(hits, 1) if i in cited],
             "quotes": [q.__dict__ for q in check.quotes],
             "model": gen.model,
@@ -187,21 +220,23 @@ class AskPipeline:
             "postprocess": check.summary(),
         }
         if inp.use_cache:
-            await self.cache.put(pre.question, vec, version, inp.k, inp.filters,
+            await self.cache.put(pre.question, vec, version, inp.k, scope,
                                  # per-request fields are not cached; they are set fresh on a hit
                                  {k: v for k, v in out.items()
-                                  if k not in ("request_id", "timings_ms", "cache", "preprocess")})
+                                  if k not in ("request_id", "timings_ms", "cache", "preprocess", "attempts", "rephrased")})
         return out
 
     async def _stream(self, question: str, sources: list[Source], route: str, attempts: list[dict],
-                      emit: Emit) -> Generation:
+                      emit: Emit, timings: dict[str, float], started: float) -> Generation:
         """Stream the answer through the router, forwarding each token to the client, and return the
-        full text for the checks.
+        full text for the checks. Records the time to first token, counted from the request.
         """
         parts: list[str] = []
         model_name = ""
         await emit({"type": "stage", "stage": "generate"})
         async for model_name, tok in self.router.stream(question, sources, route, attempts):
+            if not parts:
+                timings["first_token"] = _ms(started)
             parts.append(tok)
             await emit({"type": "token", "text": tok})
         return Generation(text="".join(parts).strip(), model=model_name)
@@ -213,6 +248,44 @@ class AskPipeline:
         return {**base, "mode": "degraded", "degraded_reason": reason, "answer": DEGRADED_TEXT,
                 "citations": [_citation(i, h) for i, h in enumerate(hits, 1)], "quotes": [],
                 "model": None, "attempts": attempts, "postprocess": None}
+
+
+def _evidence(question: str, hits: list[dict]) -> float:
+    """Largest share of the question's words found in one retrieved chunk or its title."""
+    words = set(tokenize(question))
+    if not words:
+        return 1.0  # nothing to compare; let the model decide
+    return max(len(words & set(tokenize(f"{h['title']} {h['text']}"))) for h in hits) / len(words)
+
+
+def _mask_hit(h: dict) -> dict:
+    """The hit with personal data in its text and title covered."""
+    text, kinds = mask_pii(h["text"])
+    title, title_kinds = mask_pii(h["title"])
+    for kind in kinds + title_kinds:
+        PII_REDACTED.labels("source", kind).inc()
+    return {**h, "text": text, "title": title} if kinds or title_kinds else h
+
+
+def _final_pii_check(answer: str) -> str:
+    """Last line of defence. The model saw no personal data, so anything found here was made up or
+    slipped through: cover it and count it as a leak (alert PiiLeak).
+    """
+    masked, kinds = mask_pii(answer)
+    if kinds:
+        PII_LEAKS.inc()
+    return masked
+
+
+def _usage(attempts: list[dict]) -> dict[str, Any]:
+    """Tokens and cost of one question over all its model calls. The cost is None when any call used
+    a model without a configured price.
+    """
+    ok = [a for a in attempts if a["outcome"] == "ok"]
+    costs = [a["cost_eur"] for a in ok]
+    return {"prompt_tokens": sum(a["usage"].get("prompt_tokens", 0) for a in ok),
+            "completion_tokens": sum(a["usage"].get("completion_tokens", 0) for a in ok),
+            "cost_eur": None if None in costs else round(sum(costs), 6)}
 
 
 def _source(i: int, h: dict) -> Source:

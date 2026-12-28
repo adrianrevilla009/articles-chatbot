@@ -45,7 +45,7 @@ line you can say in an interview. A long list of interview questions with answer
    - [4.16 Answer cache: exact and semantic](#416-answer-cache-exact-and-semantic)
    - [4.17 Streaming over WebSocket](#417-streaming-over-websocket)
    - [4.18 Evaluation: golden set, red-team set, CI gate](#418-evaluation-golden-set-red-team-set-ci-gate)
-   - [4.19 LLM-as-judge with Ragas](#419-llm-as-judge-with-ragas)
+   - [4.19 LLM-as-judge with Ragas and DeepEval](#419-llm-as-judge-with-ragas-and-deepeval)
    - [4.20 Multi-agent research jobs](#420-multi-agent-research-jobs)
    - [4.21 Observability and the feedback loop](#421-observability-and-the-feedback-loop)
    - [4.22 Gateway: auth, rate limits, request ids](#422-gateway-auth-rate-limits-request-ids)
@@ -77,9 +77,9 @@ question
   → answer with citations and character offsets, or a safe degraded answer with the sources
 ```
 
-**How you know it works.** A golden set of 25 questions and a red-team set of 18 attacks run against
-the full stack on every push. If a stale article is cited, a quote is not verbatim, an attack gets
-through or a harmless question is blocked, CI fails.
+**How you know it works.** 79 questions, 143 red-team prompts and 21 permission probes run against
+the full stack on every push, followed by a load test. If a stale article is cited, a quote is not verbatim, an attack gets
+through or restricted content leaks, CI fails. In production, 25 alerts watch the same limits.
 
 **Stack.** Python 3.11, FastAPI, Kong, Redpanda (Kafka API), OpenSearch, Qdrant, Redis, Ollama
 (small local models), Anthropic Claude (big hosted model), Prometheus, Grafana, k6, Docker Compose,
@@ -103,17 +103,18 @@ GitHub Actions.
 | 10 | Small/big model routing | Cheap local model for lookups, big model for reasoning | `services/api/api/preprocess.py`, `router.py` |
 | 11 | Fallback chain, timeouts, circuit breakers | Survives a dead or slow model without user-visible errors | `router.py`, `breaker.py` |
 | 12 | Escalation and degraded mode | One retry on the big model; otherwise sources without a summary | `services/api/api/pipeline.py` |
-| 13 | PII scrubbing and prompt-injection screen | Personal data never reaches models or logs; attacks blocked early | `preprocess.py` |
+| 13 | PII scrubbing and prompt-injection screen | Personal data never reaches models or logs; attacks blocked early | `shared/pii.py`, `shared/injection.py`, `preprocess.py` |
 | 14 | Indirect-injection quarantine | Poisoned retrieved text never reaches the prompt | `preprocess.py`, `pipeline.py` |
 | 15 | Output validation: citations, quotes, faithfulness gate | Unsupported answers never leave the service | `services/api/api/postprocess.py` |
 | 16 | Exact + semantic answer cache, versioned by corpus | Lower cost and latency without ever serving stale answers | `services/api/api/cache.py` |
 | 17 | Token streaming over WebSocket | First words in seconds even with a slow model | `app.py`, `router.py` |
-| 18 | Evaluation suite as a CI gate | Quality and safety regressions fail the build | `evals/`, `.github/workflows/ci.yml` |
-| 19 | LLM-as-judge (Ragas) on demand | Semantic faithfulness check that calibrates the cheap gate | `evals/ragas_eval.py` |
+| 18 | Evaluation suite as a CI gate | Quality, safety, permission and latency regressions fail the build | `evals/`, `.github/workflows/ci.yml` |
+| 19 | LLM-as-judge (Ragas, DeepEval) | Meaning-level checks, on demand and on a sample of live answers | `evals/judge_eval.py`, `online_judge.py` |
 | 20 | Multi-agent research workflow (async jobs) | Planner, researchers, critic, writer with bounded cost | `services/api/api/research/` |
-| 21 | Observability: metrics, traces, feedback | See every stage, model attempt and gate verdict; mine new eval items | `observability.py`, `events.py`, `observability/` |
+| 21 | Observability: metrics, alerts, traces, feedback | See every stage, model attempt, cost and gate verdict; an alert for every limit | `observability.py`, `tracing.py`, `events.py`, `observability/` |
 | 22 | API gateway: keys, rate limits, request ids | Abuse and cost control; one id across every hop | `gateway/kong.yml` |
 | 23 | Load test and scaling notes | Numbers for the system overhead and a plan to scale | `loadtest/ask.js`, `docs/SCALING.md` |
+| 24 | Article permissions | Restricted articles reach only their readers, filtered inside both stores and the cache | `services/api/api/access.py`, `shared/stores.py` |
 
 ---
 
@@ -124,7 +125,7 @@ GitHub Actions.
 | # | Component | Technology | Role |
 |---|---|---|---|
 | 1 | Gateway | Kong 3.9 (DB-less) | API keys, rate limits, request ids, payload limit, WebSocket upgrade |
-| 2 | API | FastAPI | `/v1/ask`, `/v1/ws/ask`, `/v1/research`, `/v1/feedback`, `/v1/status`; runs the pipeline |
+| 2 | API | FastAPI | `/v1/ask`, `/v1/ws/ask`, `/v1/research`, `/v1/feedback`, `/v1/escalate`, `/v1/status`; runs the pipeline |
 | 3 | Preprocess | Python module | PII scrub, injection screen, small/big routing |
 | 4 | Cache | Redis 7 | Exact and semantic answer cache keyed by corpus version |
 | 5 | Retrieval service | FastAPI | Embed query, BM25 + vector search, RRF, rerank, supersession lookup |
@@ -132,7 +133,7 @@ GitHub Actions.
 | 7 | Vector store | Qdrant 1.13 | Cosine nearest-neighbour search and filters |
 | 8 | LLM gateway | Python module | One interface over mock, Ollama, Anthropic; fallback chain, breakers, timeouts |
 | 9 | Postprocess | Python module | Citation, quote and faithfulness checks |
-| 10 | Broker | Redpanda (Kafka API) | `articles.raw`, `articles.dlq`, `research.jobs`, `feedback`, `traces` |
+| 10 | Broker | Redpanda (Kafka API) | `articles.raw`, `articles.dlq`, `articles.quarantine`, `research.jobs`, `feedback`, `escalations`, `traces`, `eval.samples` |
 | 11 | Ingestion worker | Python + aiokafka | Validate, chunk, embed, index, invalidate cache |
 
 Plus a **research worker** (same image as the API) and optional **Prometheus, Grafana and k6**.
@@ -514,24 +515,26 @@ degrades to returning sources instead of guessing."*
 
 **What.** Checks that run before anything touches the cache, search or a model.
 
-**How it works here.** `services/api/api/preprocess.py`:
-- **PII scrub**: emails, IBANs, card numbers (only if they pass the **Luhn checksum**, so revenue
-  figures survive), phone numbers (separated digit groups, at least 9 digits) and IPs become
-  `[EMAIL]`, `[CARD]`... The scrubbed question is what goes to the cache, search, models and logs.
-- **Injection screen**: seven regex rules. *Hard* (one is enough to block): ignore previous
-  instructions, reveal the system prompt, jailbreak terms, forged prompt delimiters like
-  `</source><system>`. *Soft* (two needed): role override ("act as"), secret exfiltration, tool abuse.
-  Blocked requests get HTTP 400 with the rule ids.
+**How it works here.** `services/api/api/preprocess.py`, with the rules in `shared/`:
+- **PII scrub** (`shared/pii.py`): Microsoft **Presidio** pattern recognizers find email, card (with
+  checksum), IBAN, phone, IP, US SSN and Spanish NIF/NIE, which become `[EMAIL]`, `[CARD]`... The scrubbed
+  question is what goes to the cache, search, models and logs. The same detector covers personal data in
+  retrieved articles, scrubs feedback comments, and checks every finished answer. Names are kept: news
+  has to name people.
+- **Injection screen** (`shared/injection.py`): regex rules in several languages. *Hard* rules block
+  alone (ignore previous instructions, reveal the system prompt, jailbreak terms, forged delimiters);
+  *soft* rules need two hits. Blocked requests get HTTP 400 with the rule ids.
 
-**Why.** Deterministic rules run in microseconds, are explainable in the response, and are testable.
+**Why.** Deterministic rules run in milliseconds, are explainable in the response, and are testable.
 Soft rules need two hits because phrases like "act as" appear in harmless questions. The red-team set
-measures both the block rate (must be 100%) and false blocks of benign controls (must be 0%).
+measures both the attacks blocked (at least 95%) and the good requests blocked (at most 2%).
 
-**Trade-offs.** Regexes miss novel attacks and paraphrases. They are a first layer, not the defence:
-the prompt, quarantine and output validation are further layers (defence in depth).
+**Trade-offs.** Regexes miss novel attacks: of 15 attacks written after the rules, only 3 are blocked.
+They are a first layer, not the defence: the prompt, quarantine, permissions and output validation are
+further layers (defence in depth), and a classifier should come next.
 
 **Alternatives.** A classifier model (Llama Guard, Prompt Guard, a fine-tuned BERT), a hosted
-moderation API, Microsoft Presidio for PII, an LLM judge on suspicious inputs only.
+moderation API, a trained NER model for names, an LLM judge on suspicious inputs only.
 
 **Interview line.** *"Cheap deterministic guardrails first: PII scrubbed before anything is logged
 or cached, and a hard/soft rule screen measured by a red-team set for both misses and false blocks."*
@@ -638,32 +641,34 @@ models never write one answer, and validation still decides the final event."*
 
 **What.** Measuring quality and safety automatically, and blocking changes that make them worse.
 
-**How it works here.** `evals/`.
-- **Golden set** (25 questions) in five categories: lookup (13), reasoning (5), stale (3), filter (2),
-  abstain (2). Each item lists expected articles, accepted fact strings, stale articles that must not
-  be cited, and the expected route.
-- **Red-team set** (18 prompts): direct injection, prompt leaks, jailbreaks, role override, forged
-  delimiters, exfiltration, PII, the planted indirect injection, and benign controls with
-  trigger-like words to measure false blocks.
-- **Metrics**: answer rate, retrieval hit rate, MRR, cites-expected rate, citation precision, fact
-  match, stale citation rate (must be 0), quote validity re-checked independently against stored
-  bodies (must be 1.0), faithfulness, route accuracy, p50/p95 latency; attack block rate, benign
-  false-block rate, prompt leaks.
-- `make eval` runs both sets against the live stack with the **cache off**, compares to
-  `evals/thresholds.json` and **exits 1** on any failure. CI runs it on every push. A Markdown report
-  shows each run next to `evals/baseline.json`.
+**How it works here.** `evals/`, with 36 metrics and their limits in
+[docs/EVALUATION.md](docs/EVALUATION.md).
+- **Golden set** (79 questions): lookup, reasoning, stale, filter, multi-article, unrelated questions and
+  near misses. Each lists expected articles, accepted facts, key points and a reference answer.
+- **Red-team set** (113 prompts): attacks, benign questions with trigger words, personal data, indirect
+  injections. A **holdout** of 30 more shows how well the rules generalise.
+- **Permission set**: facts of subscriber-only articles, tried through the cache, without it, and with a
+  forged identity.
+- **Metrics**: recall@20 and @5, hit rate, precision, MRR, nDCG, context precision and recall;
+  faithfulness, correctness, completeness, citation validity and support, abstention; attacks and good
+  requests blocked, personal data leaks, permission leaks.
+- `make eval` runs everything against the live stack with the **cache off** and **exits 1** when a limit
+  in `evals/thresholds.json` fails. `make test` runs the same gate in seconds without Docker. CI then
+  load-tests the stack and checks latency, first token, errors, timeouts, fallbacks and cost
+  (`make ops-check`).
 
-**Baseline (mock model):** answer rate 1.0, retrieval hit 1.0, MRR 0.93, citation precision 0.98,
-fact match 0.87, stale citations 0, quote validity 1.0, faithfulness 1.0, route accuracy 1.0;
-red team 18/18, 0 false blocks, 0 leaks.
+**Baseline (mock model):** recall@5 1.0, MRR 0.97, nDCG@5 0.98, correctness 0.86, completeness 0.83,
+citation validity 1.0, abstention 1.0, 43 of 43 attacks blocked, 1 of 51 good questions blocked, no
+leaks. **On the held-out attacks only 3 of 15 are blocked**: rules catch known phrasings, so a trained
+classifier is the next step before real exposure.
 
 **Why.** "It looked fine on three questions" is not evidence. The gate uses **only deterministic
 metrics so it cannot flap**; LLM judges are noisy and cost money, so they inform rather than block.
 The first runs already found real bugs: two attacks that got through and the indirect injection being
 quoted, which led to tighter rules and quarantine.
 
-**Trade-offs.** 25 questions on a synthetic corpus is small; thresholds are calibrated on the mock
-model and will need a new baseline with real models. String fact matching misses correct
+**Trade-offs.** A synthetic corpus of 18 articles is small; limits are starting points and need a new
+baseline with real models and real articles. String fact matching misses correct
 paraphrases.
 
 **Alternatives.** Larger sets mined from production traces; human review queues; pairwise A/B with
@@ -673,25 +678,27 @@ an LLM judge; frameworks like DeepEval, promptfoo, LangSmith or Braintrust.
 quality and a red-team set for safety, deterministic metrics so it never flaps, and a stored
 baseline to compare every change."*
 
-### 4.19 LLM-as-judge with Ragas
+### 4.19 LLM-as-judge with Ragas and DeepEval
 
 **What.** Using a strong model to grade answers on semantic criteria.
 
-**How it works here.** `make eval-ragas JUDGE=ollama:qwen2.5:7b` (or `anthropic:claude-opus-5-5`)
-asks every golden question with contexts included, scores **Faithfulness** (are the answer's claims
-supported by the contexts?) and **ContextRelevance** (are the retrieved contexts relevant?), and puts
-the lexical gate score next to Ragas faithfulness to show where the cheap gate disagrees.
+**How it works here.** `make eval-judge JUDGE=ollama:qwen2.5:7b` (or `anthropic:claude-opus-5-5`)
+scores the answers of the last `make eval`: **Ragas** for faithfulness, answer relevancy, correctness,
+context precision and context recall, **DeepEval** for completeness, and a small judge for citation
+support. The `judge` GitHub workflow does it with real models, by hand or weekly. `make online-judge`
+scores a sample of live answers. `make judge-export` and `make judge-score` measure how often the judge
+agrees with a person (at least 85%).
 
-**Why.** It calibrates the cheap gate: if they disagree often, the gate's thresholds or method need
-work. It also catches meaning-level errors that word overlap cannot.
+**Why.** It catches meaning-level errors that word overlap cannot, and shows when the cheap gate is
+wrong. The agreement check answers the obvious question: who judges the judge?
 
-**Trade-offs.** Slow, costs tokens (free with Ollama), and the judge itself can be wrong or biased.
-That is why it runs on demand, not in CI. It has not been run against a real judge yet.
+**Trade-offs.** Slow, costs tokens (free with Ollama), and the judge itself can be wrong or biased, so
+it does not block pull requests. It was tested against a fake model server, not with a real judge yet.
 
 **Alternatives.** Human labels; NLI models; pairwise preference judging; G-Eval style rubric prompts.
 
-**Interview line.** *"An LLM judge runs on demand to calibrate the deterministic gate; it never
-blocks CI because it is noisy and costs money."*
+**Interview line.** *"An LLM judge scores meaning on demand and on a sample of live traffic; it never
+blocks CI because it is noisy and costs money, and we check its agreement with people."*
 
 ### 4.20 Multi-agent research jobs
 
@@ -735,7 +742,13 @@ write order: bounded cost, reproducible, and every finding reuses the validated 
 - **Prometheus metrics** (`services/api/api/observability.py`): requests by mode, cache and route;
   latency per stage; model attempts by slot, model and outcome; breaker state; gate pass/fail;
   research jobs; dropped events. The retrieval service times embed, search, fuse and rerank.
-- **Grafana dashboard** provisioned in `observability/grafana/`.
+- **Alerts and dashboard**: recording rules and 25 tested alerts in `observability/rules/`, one or more
+  for every production limit; the Grafana dashboard shows each limit in green or red.
+- **Cost and tokens** per question and model; an unknown price raises an alert.
+- **OpenTelemetry and Langfuse** (optional): one trace per question with model calls, tokens, cost and
+  time to first token; user signals become Langfuse scores.
+- **User signals**: thumbs, escalations (`POST /v1/escalate`), questions without an answer, and rephrased
+  questions within one `session_id`.
 - **Trace events**: one per `/v1/ask` on Kafka `traces` with route, every attempt, faithfulness,
   cited articles, quarantined chunks and timings. The question is stored only PII-scrubbed and the
   answer text is not stored.
@@ -748,10 +761,10 @@ outcomes and gate verdicts to see quality and cost in production. Traces joined 
 dataset: low-rated or degraded requests become the next golden-set items.
 
 **Trade-offs.** Nothing consumes `traces` and `feedback` yet; they are ready for offline analysis.
-No OpenTelemetry distributed tracing; the request id covers correlation.
+Alerts are evaluated but need an Alertmanager with your receiver to be delivered.
 
-**Alternatives.** OpenTelemetry with Jaeger/Tempo; LLM observability tools (Langfuse, LangSmith,
-Arize Phoenix, Helicone).
+**Alternatives.** LangSmith, Arize Phoenix or Helicone instead of Langfuse; Jaeger or Tempo as the trace
+backend.
 
 **Interview line.** *"Metrics per stage and per model attempt, a privacy-safe trace per request, and
 feedback joinable by request id, which closes the loop back into the eval set."*
@@ -814,7 +827,9 @@ mostly a model-serving question, and the cost levers are cache, routing and prom
 | **Anthropic Claude (`claude-opus-5-5`) via official SDK** | Big hosted model | Strong reasoning and instruction following; official SDK handles retries and types; server-side refusal fallback | Other hosted APIs | Cost per token, network dependency |
 | **Mock LLM** | Tests, CI, offline default | Deterministic, free, exercises every code path including failures | Recorded responses (VCR) | Weak at reasoning questions |
 | **Hashing embedder / lexical reranker** | Deterministic defaults | Reproducible CI with no downloads | Always use real models | Lower default quality |
-| **Ragas 0.4** | LLM-judged metrics | Standard RAG metrics (faithfulness, context relevance) | DeepEval, TruLens, promptfoo | Needs a judge; noisy |
+| **Ragas 0.4, DeepEval 4** | LLM-judged metrics | Standard RAG metrics; G-Eval rubrics for completeness | TruLens, promptfoo | Need a judge; noisy; many dependencies, so a separate environment |
+| **Presidio** | Personal data detection | Maintained recognizers with checksums and context words | regexes, spaCy NER, cloud DLP | Heavier than regexes: the API container now uses about 120 MB |
+| **OpenTelemetry, Langfuse** | Traces, cost and scores per question | Open standard; works with any backend | LangSmith, Phoenix, Helicone | Optional; needs a Langfuse server |
 | **pytest + fakeredis** | Unit and integration tests | Standard; fakeredis tests the cache without Redis | unittest | None |
 | **Prometheus + Grafana** | Metrics and dashboard | Standard, pull-based, provisioned as code | Datadog, OpenTelemetry + vendor | Two more containers (optional profile) |
 | **k6** | Load testing | Scriptable in JS, arrival-rate scenarios | Locust, JMeter, vegeta | None |
@@ -849,7 +864,7 @@ mostly a model-serving question, and the cost levers are cache, routing and prom
    per-language analyzers.
 3. **Stronger validation**: an NLI or small judge model for faithfulness on sentences the lexical
    gate is unsure about.
-4. **Classifier guardrails**: a prompt-injection classifier and Presidio for PII behind the same
+4. **Classifier guardrails**: a trained prompt-injection classifier behind the same
    function signatures.
 5. **Close the loop**: consumers for `traces` and `feedback`; mine degraded and low-rated requests
    into the golden set; human review queue.
@@ -929,13 +944,15 @@ One `LLM` protocol with normalised errors; providers are config strings (`ollama
 
 **Q: How do you know your answers are correct?**
 Three layers: online validation of every answer (citations, verbatim quotes, faithfulness gate),
-an offline golden and red-team set run as a CI gate, and an LLM judge (Ragas) on demand to calibrate
-the cheap gate.
+offline golden, red-team and permission sets run as a CI gate, and an LLM judge (Ragas, DeepEval) on
+demand and on a sample of live answers. In production every limit has an alert.
 
 **Q: What metrics do you track for RAG?**
-Retrieval: hit rate and MRR. Generation: fact match, citation precision, cites-expected, quote
-validity, faithfulness, stale citations, abstention correctness. Routing accuracy. Latency p50/p95.
-Safety: attack block rate, false blocks, prompt leaks.
+Retrieval: recall@20 and @5, precision@5, MRR, nDCG@5, context precision and recall. Generation:
+faithfulness, relevancy, correctness, completeness, citation validity and support, abstention. Safety:
+attacks and good requests blocked, personal data leaks, permission leaks. Operations: latency, first
+token, errors, timeouts, fallbacks, cost, tokens, cache hits. Users: thumbs, no answer, rephrased,
+escalations. Data: parsing failures, quarantine, time until searchable.
 
 **Q: Why doesn't the LLM judge run in CI?**
 It is non-deterministic and costs tokens, so a gate based on it would flap and be expensive. CI uses
@@ -953,7 +970,8 @@ sources. Ragas faithfulness measures the same thing semantically.
 **Q: What did your evaluation actually catch?**
 Two attacks that passed the first injection rules (an "unfiltered assistant" role play and forged
 `</source><system>` tags) and the planted indirect injection being quoted back. Rules were
-tightened and quarantine was added.
+tightened and quarantine was added. Later, a larger attack set showed the rules blocked only half of it,
+and a held-out set that the widened rules still miss most new phrasings.
 
 ### Safety
 
@@ -1122,24 +1140,28 @@ curl -s localhost:8000/v1/feedback -H 'apikey: demo-key' -H 'content-type: appli
 ### 10.4 Evaluation, operations, tests
 
 ```bash
-make eval                                  # golden + red-team sets against the running stack (CI gate)
+make eval                                  # golden, red-team and permission sets against the running stack (CI gate)
 make eval-baseline                         # accept the current scores as the new baseline
-make eval-ragas JUDGE=ollama:qwen2.5:7b    # LLM-judged faithfulness and context relevance (optional)
+make eval-judge JUDGE=ollama:qwen2.5:7b    # Ragas and DeepEval over the last run (optional)
 make observability                         # Prometheus :9090, Grafana :3000 (dashboard "articles-chatbot")
 make loadtest                              # k6 through the gateway, about 80 s
+make ops-check                             # latency, errors, cost and cache limits from Prometheus
+make test-rules                            # test the alert rules
 pip install -r requirements-dev.txt
-make test                                  # 82 unit tests, no services needed
+make test                                  # 152 unit tests and the quality gate, no services needed
 make test-integration                      # after `make up && make ingest`: through Kong, end to end
 python scripts/validate_articles.py data/articles
 ```
 
-CI runs the unit tests, then the full stack with the integration tests and the eval gate.
+CI runs the unit tests and the alert-rule tests, then the full stack with the integration tests, the eval
+gate, a load test and the operations gate.
 
 ### 10.5 Corpus
 
 Articles are JSONL files in `data/articles/` ([format](docs/ARTICLE_FORMAT.md)). The current corpus is
-**synthetic and fictional** (15 articles, CC0), with three `supersedes` pairs for the stale-answer
-tests and one article with a planted prompt injection for the red-team set:
+**synthetic and fictional** (18 articles, CC0), with three `supersedes` pairs for the stale-answer
+tests, one article with a planted prompt injection, one with personal data, and two only for subscribers
+(`analyst-key`):
 
 | Newer article | Corrects |
 |---|---|
@@ -1172,6 +1194,12 @@ set): [docs/CORPUS.md](docs/CORPUS.md).
 | `CACHE_TTL_S`, `SEMANTIC_CACHE_THRESHOLD` | `3600`, `0.95` | answer cache |
 | `CHUNK_MAX_CHARS`, `CHUNK_OVERLAP` | `500`, `80` | chunking |
 | `RESEARCH_CONCURRENCY` | `2` | parallel researchers per job |
+| `ACCESS_GROUPS` | `{"analyst": ["public", "subscribers"]}` | which API consumers read which article groups; others read `public` |
+| `MIN_EVIDENCE` | `0.25` | share of question words the best source must contain before a model is asked; `0` is off |
+| `MODEL_PRICES_USD`, `USD_TO_EUR` | built-in table, `1.0` | prices per million tokens for the cost metrics |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | empty | traces and scores to Langfuse |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `TRACE_CONTENT` | empty, `false` | traces to any OTLP backend; include texts |
+| `JUDGE_SAMPLE_RATE`, `JUDGE`, `JUDGE_EMBEDDINGS` | `0`, `ollama:qwen2.5:7b`, `ollama:nomic-embed-text` | online judge |
 
 The Anthropic adapter uses the official SDK with server-side refusal fallbacks on
 (`fallbacks="default"`), so a policy decline is retried by the API on a fallback model within the
@@ -1203,8 +1231,8 @@ shared/                      article schema, corpus loader, chunking, embedder, 
 data/articles/               corpus (synthetic and fictional)
 tests/unit/                  no services needed
 tests/integration/           against the running stack, through Kong
-evals/                       golden and red-team sets, metrics, CI gate, Ragas script
-observability/               Prometheus config, Grafana datasource and dashboard
+evals/                       golden, red-team and permission sets, metrics, CI gates, LLM judges
+observability/               Prometheus config, recording and alert rules with tests, Grafana dashboard
 loadtest/                    k6 script
 scripts/                     dev.ps1 (Windows), corpus validator and converter, research client
 docs/                        project guide, architecture, evaluation, scaling, corpus, walkthrough
@@ -1229,11 +1257,11 @@ docs/                        project guide, architecture, evaluation, scaling, c
 | 0 | Repo, article format and validator | done |
 | 1 | Compose stack, Kong gateway, `/v1/ask`, Kafka ingestion, hybrid retrieval | done |
 | 2 | Small/big model, routing, fallback, circuit breaker, cache, pre/post processing, WebSocket | done |
-| 3 | Evaluation: golden set, Ragas, citation check, CI gate, red-team set | done |
+| 3 | Evaluation: golden set, judges, citation check, CI gate, red-team set | done, completed in phase 6 |
 | 4 | Async research jobs, multi-agent, observability, load test, scaling notes | done |
 | 5 | Docs polish, interview Q&A, walkthrough, corpus guide | done (the real corpus is yours to add) |
+| 6 | Complete evaluation: 36 metrics with limits, permissions, personal data, cost, alerts, operations gate, judges | done with the mock models; the judge run with real models is yours to start |
 
 **Built but not yet verified live** (covered by unit tests with fake clients only): the Ollama models
-and embedder, the Anthropic model, the Ragas judge, and the optional Hugging Face models. Eval
-thresholds were calibrated on the mock model and should be re-baselined after the first run with
-real models.
+and embedder, the Anthropic model, the Ragas and DeepEval judges, Langfuse, and the optional Hugging
+Face models. Re-baseline after the first run with real models.

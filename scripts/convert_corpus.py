@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.article_schema import Article  # noqa: E402
 from shared.corpus import load_corpus  # noqa: E402
 
-LIST_FIELDS = ("authors", "tags", "supersedes")
+LIST_FIELDS = ("authors", "tags", "supersedes", "access")
 
 
 def read_rows(path: Path) -> list[dict]:

@@ -55,9 +55,23 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-90}
       SEMANTIC_CACHE_THRESHOLD: ${SEMANTIC_CACHE_THRESHOLD:-0.95}
-      KAFKA_BOOTSTRAP: redpanda:9092   # traces, feedback, research jobs
+      KAFKA_BOOTSTRAP: redpanda:9092   # traces, feedback, escalations, research jobs
+      # Consumer -> reader groups, JSON. Empty uses the default in services/api/api/access.py.
+      ACCESS_GROUPS: ${ACCESS_GROUPS:-}
+      # A question that shares less than this part of its words with every retrieved chunk is not answered.
+      MIN_EVIDENCE: ${MIN_EVIDENCE:-0.25}
+      MODEL_PRICES_USD: ${MODEL_PRICES_USD:-}
+      USD_TO_EUR: ${USD_TO_EUR:-1.0}
+      # Traces and scores, off until configured. See services/api/api/tracing.py.
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      TRACE_CONTENT: ${TRACE_CONTENT:-false}
+      # Share of answers sent to the online LLM judge (0 to 1). Needs the "judge" profile.
+      JUDGE_SAMPLE_RATE: ${JUDGE_SAMPLE_RATE:-0}
     extra_hosts: ["host.docker.internal:host-gateway"]
-    mem_limit: 256m
+    mem_limit: 384m
     ports:
       - "127.0.0.1:8080:8000"  # direct access for debugging, bypasses the gateway
     depends_on:
@@ -96,6 +110,7 @@ services:
     environment:
       <<: *app-env
       API_URL: http://api:8000
+      ACCESS_GROUPS: ${ACCESS_GROUPS:-}
       RETRIEVAL_URL: http://retrieval:8001
       KAFKA_BOOTSTRAP: redpanda:9092
       SMALL_LLM: ${SMALL_LLM:-mock:small}
@@ -141,6 +156,26 @@ services:
     depends_on:
       topics: {condition: service_completed_successfully}
 
+  # Optional: scores a sample of live answers with an LLM judge (evals/online_judge.py). Start it with
+  # JUDGE_SAMPLE_RATE=0.05 docker compose --profile judge up -d
+  judge:
+    profiles: ["judge"]
+    build: {context: ., dockerfile: evals/Dockerfile}
+    environment:
+      KAFKA_BOOTSTRAP: redpanda:9092
+      JUDGE: ${JUDGE:-ollama:qwen2.5:7b}
+      JUDGE_EMBEDDINGS: ${JUDGE_EMBEDDINGS:-ollama:nomic-embed-text}
+      OLLAMA_HOST_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 1g
+    depends_on:
+      topics: {condition: service_completed_successfully}
+    restart: unless-stopped
+
   # ---- infrastructure -------------------------------------------------------------
   redpanda:
     image: redpandadata/redpanda:v24.2.7
@@ -166,9 +201,10 @@ services:
     command:
       - >
         rpk topic create articles.raw -p 3 -X brokers=redpanda:9092 || true;
+        rpk topic create articles.quarantine -p 1 -X brokers=redpanda:9092 || true;
         rpk topic create articles.dlq -p 1 -X brokers=redpanda:9092 || true;
         rpk topic create research.jobs -p 3 -X brokers=redpanda:9092 || true;
-        rpk topic create feedback traces -p 1 -c retention.ms=604800000 -X brokers=redpanda:9092 || true;
+        rpk topic create feedback traces escalations eval.samples -p 1 -c retention.ms=604800000 -X brokers=redpanda:9092 || true;
         rpk topic list -X brokers=redpanda:9092
     depends_on:
       redpanda: {condition: service_healthy}
@@ -222,6 +258,7 @@ services:
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/rules:/etc/prometheus/rules:ro
     ports:
       - "127.0.0.1:9090:9090"
     mem_limit: 192m
@@ -248,6 +285,7 @@ services:
       - ./loadtest:/scripts:ro
     environment:
       GATEWAY_URL: http://kong:8000
+      SMOKE: ${SMOKE:-}   # 1 = 30 s version, used in CI
     command: ["run", "--summary-export=/tmp/summary.json", "/scripts/ask.js"]
 
 volumes:

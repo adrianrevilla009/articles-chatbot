@@ -1,241 +1,35 @@
-{
-  "uid": "articles-chatbot",
-  "title": "articles-chatbot",
-  "schemaVersion": 39,
-  "time": {
-    "from": "now-30m",
-    "to": "now"
-  },
-  "refresh": "10s",
-  "panels": [
-    {
-      "id": 1,
-      "type": "timeseries",
-      "title": "Requests per second by mode",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 0,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (mode) (rate(ask_requests_total[1m]))",
-          "legendFormat": "{{mode}}"
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "type": "timeseries",
-      "title": "Cache hit ratio",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(rate(ask_requests_total{cache!=\"miss\"}[5m])) / sum(rate(ask_requests_total[5m]))",
-          "legendFormat": "hit ratio"
-        }
-      ]
-    },
-    {
-      "id": 3,
-      "type": "timeseries",
-      "title": "p95 latency by stage",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(ask_stage_seconds_bucket[5m])))",
-          "legendFormat": "{{stage}}"
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "timeseries",
-      "title": "Model calls by outcome",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 8,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (model, outcome) (rate(llm_attempts_total[5m]))",
-          "legendFormat": "{{model}} {{outcome}}"
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "type": "timeseries",
-      "title": "Circuit breakers (0 closed, 1 half-open, 2 open)",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 16,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "llm_breaker_state",
-          "legendFormat": "{{slot}}"
-        }
-      ]
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Faithfulness gate failures",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 16,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(rate(postprocess_gate_total{passed=\"false\"}[5m]))",
-          "legendFormat": "failed"
-        },
-        {
-          "refId": "B",
-          "expr": "sum(rate(ask_blocked_total[5m]))",
-          "legendFormat": "injection blocked"
-        }
-      ]
-    },
-    {
-      "id": 7,
-      "type": "timeseries",
-      "title": "Retrieval p95 by stage",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 24,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(search_stage_seconds_bucket[5m])))",
-          "legendFormat": "{{stage}}"
-        }
-      ]
-    },
-    {
-      "id": 8,
-      "type": "timeseries",
-      "title": "Degraded answers",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prom"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 24,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(rate(ask_requests_total{mode=\"degraded\"}[5m]))",
-          "legendFormat": "degraded"
-        }
-      ]
-    }
-  ]
-}
+{"uid": "articles-chatbot", "title": "articles-chatbot", "schemaVersion": 39, "time": {"from": "now-30m", "to": "now"}, "refresh": "10s", "panels": [
+  {"id": 1, "type": "row", "title": "Limits (green within, red broken). Definitions: docs/EVALUATION.md", "collapsed": false, "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1}, "panels": []},
+  {"id": 2, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Latency p50 (< 3 s)", "gridPos": {"x": 0, "y": 1, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "s", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 3}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:request_seconds:p50"}]},
+  {"id": 3, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Latency p95 (< 6 s)", "gridPos": {"x": 4, "y": 1, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "s", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 6}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:request_seconds:p95"}]},
+  {"id": 4, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "First token p95 (< 1.5 s)", "gridPos": {"x": 8, "y": 1, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "s", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1.5}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:ttft_seconds:p95"}]},
+  {"id": 5, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Error rate (< 1%)", "gridPos": {"x": 12, "y": 1, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.01}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "gateway:errors:ratio"}]},
+  {"id": 6, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Timeout rate (< 1%)", "gridPos": {"x": 16, "y": 1, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.01}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:timeouts:ratio"}]},
+  {"id": 7, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Fallback rate (< 5%)", "gridPos": {"x": 20, "y": 1, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.05}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 1}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:fallbacks:ratio"}]},
+  {"id": 8, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Open breakers (0)", "gridPos": {"x": 0, "y": 5, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "short", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 0}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "sum(llm_breaker_state == bool 2)"}]},
+  {"id": 9, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Cost (< 0.02 EUR)", "gridPos": {"x": 4, "y": 5, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "currencyEUR", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.02}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 4}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:cost_eur:mean"}]},
+  {"id": 10, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Tokens vs yesterday (< 1.2x)", "gridPos": {"x": 8, "y": 5, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "short", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1.2}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:tokens:mean / (ask:tokens:mean offset 1d)"}]},
+  {"id": 11, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Cache hits (> 20%)", "gridPos": {"x": 12, "y": 5, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 0.2}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 0}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:cache_hits:ratio"}]},
+  {"id": 12, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Thumbs up (> 80%)", "gridPos": {"x": 16, "y": 5, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 0.8}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 0}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:thumbs_up:ratio"}]},
+  {"id": 13, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "No answer (< 15%)", "gridPos": {"x": 20, "y": 5, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.15}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 1}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:no_answer:ratio"}]},
+  {"id": 14, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Rephrased (< 20%)", "gridPos": {"x": 0, "y": 9, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.2}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 1}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:rephrased:ratio"}]},
+  {"id": 15, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Escalated (< 10%)", "gridPos": {"x": 4, "y": 9, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.1}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 1}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:escalations:ratio"}]},
+  {"id": 16, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Faithfulness (> 0.90)", "gridPos": {"x": 8, "y": 9, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "short", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 0.9}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 2}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ask:faithfulness:mean"}]},
+  {"id": 17, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "PII leaks, 1 day (0)", "gridPos": {"x": 12, "y": 9, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "short", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.5}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 0}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "sum(increase(pii_leaks_total[1d]))"}]},
+  {"id": 18, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Parsing failures (< 1%)", "gridPos": {"x": 16, "y": 9, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.01}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 1}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ingest:parsing_failures:ratio"}]},
+  {"id": 19, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "stat", "title": "Searchable after p95 (< 1 h)", "gridPos": {"x": 20, "y": 9, "w": 4, "h": 4}, "fieldConfig": {"defaults": {"unit": "s", "noValue": "no data", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 3600}]}, "color": {"mode": "thresholds"}, "mappings": [{"type": "special", "options": {"match": "null+nan", "result": {"text": "no data", "color": "text"}}}], "decimals": 0}, "overrides": []}, "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "colorMode": "value", "graphMode": "area", "textMode": "value"}, "targets": [{"refId": "A", "expr": "ingest:searchable_seconds:p95"}]},
+  {"id": 20, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "table", "title": "Alerts pending or firing", "gridPos": {"x": 0, "y": 13, "w": 24, "h": 6}, "fieldConfig": {"defaults": {"noValue": "No alerts"}, "overrides": []}, "targets": [{"refId": "A", "expr": "ALERTS", "format": "table", "instant": true}], "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "Value": true, "__name__": true}, "indexByName": {"alertname": 0, "severity": 1, "alertstate": 2}}}]},
+  {"id": 21, "type": "row", "title": "Detail", "collapsed": false, "gridPos": {"x": 0, "y": 19, "w": 24, "h": 1}, "panels": []},
+  {"id": 22, "type": "timeseries", "title": "Requests per second by mode", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (mode) (rate(ask_requests_total[1m]))", "legendFormat": "{{mode}}"}]},
+  {"id": 23, "type": "timeseries", "title": "Cache hit ratio", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 12, "y": 20, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []}, "targets": [{"refId": "A", "expr": "ask:cache_hits:ratio", "legendFormat": "hit ratio"}]},
+  {"id": 24, "type": "timeseries", "title": "p95 latency by stage", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 0, "y": 28, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(ask_stage_seconds_bucket[5m])))", "legendFormat": "{{stage}}"}]},
+  {"id": 25, "type": "timeseries", "title": "Model calls by outcome", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 12, "y": 28, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (model, outcome) (rate(llm_attempts_total[5m]))", "legendFormat": "{{model}} {{outcome}}"}]},
+  {"id": 26, "type": "timeseries", "title": "Circuit breakers (0 closed, 1 half-open, 2 open)", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 0, "y": 36, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "llm_breaker_state", "legendFormat": "{{slot}}"}]},
+  {"id": 27, "type": "timeseries", "title": "Faithfulness gate failures", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 12, "y": 36, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum(rate(postprocess_gate_total{passed=\"false\"}[5m]))", "legendFormat": "failed"}, {"refId": "B", "expr": "sum(rate(ask_blocked_total[5m]))", "legendFormat": "injection blocked"}]},
+  {"id": 28, "type": "timeseries", "title": "Retrieval p95 by stage", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 0, "y": 44, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(search_stage_seconds_bucket[5m])))", "legendFormat": "{{stage}}"}]},
+  {"id": 29, "type": "timeseries", "title": "Degraded answers", "datasource": {"type": "prometheus", "uid": "prom"}, "gridPos": {"x": 12, "y": 44, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum(rate(ask_requests_total{mode=\"degraded\"}[5m]))", "legendFormat": "degraded"}]},
+  {"id": 30, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "timeseries", "title": "Tokens per second by model", "gridPos": {"x": 0, "y": 52, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (model, kind) (rate(llm_tokens_total[5m]))", "legendFormat": "{{model}} {{kind}}"}]},
+  {"id": 31, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "timeseries", "title": "Online judge scores", "gridPos": {"x": 12, "y": 52, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "judge:score:mean", "legendFormat": "{{metric}}"}]},
+  {"id": 32, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "timeseries", "title": "Quarantined text", "gridPos": {"x": 0, "y": 60, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "increase(ingest_quarantined_documents_total[1h])", "legendFormat": "documents ingested, 1 h"}, {"refId": "B", "expr": "increase(ask_quarantined_chunks_total[1h])", "legendFormat": "chunks kept from a model, 1 h"}]},
+  {"id": 33, "datasource": {"type": "prometheus", "uid": "prom"}, "type": "timeseries", "title": "Personal data covered per hour", "gridPos": {"x": 12, "y": 60, "w": 12, "h": 8}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (where, kind) (increase(pii_redacted_total[1h]))", "legendFormat": "{{where}} {{kind}}"}]}
+]}

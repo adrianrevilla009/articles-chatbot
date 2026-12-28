@@ -3,6 +3,7 @@
 Delivery is at-least-once: offsets are committed only after a batch is indexed, and
 indexing is idempotent (stable chunk ids, delete-then-upsert per article). Invalid
 messages go to the dead-letter topic with the error, and never block the partition.
+Articles with suspicious text are reported on articles.quarantine for a person to review.
 """
 from __future__ import annotations
 
@@ -10,10 +11,14 @@ import asyncio
 import json
 import logging
 import signal
+import time
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 
+from prometheus_client import start_http_server
+
 from ingestion import config
+from ingestion.metrics import MESSAGES, SEARCHABLE_SECONDS, SUSPICIOUS
 from ingestion.pipeline import Indexer, InvalidArticle, prepare
 from shared.embedding import get_embedder
 from shared.stores import OpenSearchStore, QdrantStore
@@ -86,6 +91,7 @@ async def run() -> None:
                     try:
                         prepared = prepare(msg.value, embedder, config.CHUNK_MAX_CHARS, config.CHUNK_OVERLAP)
                     except InvalidArticle as e:
+                        MESSAGES.labels("invalid").inc()
                         log.warning("invalid article at offset %s -> DLQ: %s", msg.offset, e)
                         await dlq.send_and_wait(
                             config.TOPIC_DLQ,
@@ -96,6 +102,15 @@ async def run() -> None:
                         continue
                     # Store errors propagate: the batch is not committed and is redelivered on restart.
                     await indexer.index(prepared)
+                    MESSAGES.labels("indexed").inc()
+                    # Both stores answer only once the write is visible to searches, so "now" is the
+                    # moment it became searchable. msg.timestamp is when the producer published it.
+                    SEARCHABLE_SECONDS.observe(max(0.0, time.time() - msg.timestamp / 1000))
+                    if prepared.suspicious:
+                        SUSPICIOUS.inc()
+                        log.warning("suspicious text in %s: %s", prepared.article.id, prepared.suspicious)
+                        await dlq.send_and_wait(config.TOPIC_QUARANTINE, key=msg.key, value=json.dumps(
+                            {"article_id": prepared.article.id, "chunks": prepared.suspicious}).encode())
                     log.info(json.dumps({"event": "indexed", "article_id": prepared.article.id,
                                          "chunks": len(prepared.chunks)}))
             if batches:
@@ -113,6 +128,7 @@ def main() -> None:
     """Process entry point: set up logging and run the consumer loop until SIGTERM."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    start_http_server(config.METRICS_PORT)
     asyncio.run(run())
 
 

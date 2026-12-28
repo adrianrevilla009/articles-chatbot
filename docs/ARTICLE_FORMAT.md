@@ -27,6 +27,7 @@ python scripts/validate_articles.py data/articles   # prints file:line for every
 | `tags` | no | list of strings | Metadata filter and evaluation slicing. |
 | `updated_at` | no | ISO 8601 with timezone | When the article was revised. |
 | `supersedes` | no | list of article ids | Older articles this one corrects. Must point to ids that exist. Drives the stale-answer tests. |
+| `access` | no | list of reader groups, default `["public"]` | Who may see the article. A reader needs one of the groups. Groups per API consumer: `ACCESS_GROUPS` (`services/api/api/access.py`). |
 
 Example: [`data/articles/example.jsonl`](../data/articles/example.jsonl) (fictional, CC0; delete it when you add the real corpus).
 
